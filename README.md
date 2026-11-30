@@ -30,8 +30,6 @@ These demo accounts are for local testing only:
 
 Remove or replace demo accounts before production use.
 
-See [CHANGES.txt](./CHANGES.txt) for a summary of the project changes.
-
 ## Test workflow
 
 1. Sign in as the instructor and create a subject class with its course code, section, and schedule.
