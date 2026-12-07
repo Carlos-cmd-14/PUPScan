@@ -4,20 +4,7 @@ PUPScan is a local attendance prototype. It runs on a Windows computer and can
 be opened in a browser on that computer or on a phone connected to the same
 Wi-Fi network.
 
-## Move PUPScan to another Windows computer
-
-1. Stop PUPScan on the current computer by pressing `Ctrl+C` in the window
-   running the app.
-2. Copy the current `PUPScan` folder to a USB drive or a file-sharing service.
-   If you make a ZIP, create it from the current folder after your latest edits.
-3. Keep `instance\pupscan.db` in the copied folder. It contains the accounts
-   and attendance data. Do not share it if it contains real student data.
-4. Leave out `.venv`, `__pycache__`, and older ZIP files. Python environments
-   are specific to a computer and will be created again below.
-5. Do not copy certificate private keys. Generate a new HTTPS certificate on
-   the new computer by following the phone setup steps below.
-
-## Run PUPScan on the new computer
+## Run PUPScan
 
 1. Install Python 3.11 or newer. Make sure the Python Launcher is installed.
 2. Open PowerShell in the copied `PUPScan` folder. In File Explorer, you can
