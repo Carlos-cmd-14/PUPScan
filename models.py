@@ -17,7 +17,11 @@ class User(UserMixin, db.Model):
     student_id = db.Column(db.String(30), unique=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
-    instructor_classes = db.relationship("Class", back_populates="instructor", foreign_keys="Class.instructor_id")
+    instructor_classes = db.relationship(
+        "Class",
+        back_populates="instructor",
+        foreign_keys="Class.instructor_id",
+    )
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
@@ -34,9 +38,21 @@ class Class(db.Model):
     room = db.Column(db.String(60))
     schedule = db.Column(db.String(120))
     instructor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
-    instructor = db.relationship("User", back_populates="instructor_classes", foreign_keys=[instructor_id])
-    enrollments = db.relationship("Enrollment", back_populates="class_", cascade="all, delete-orphan")
-    sessions = db.relationship("AttendanceSession", back_populates="class_", cascade="all, delete-orphan")
+    instructor = db.relationship(
+        "User",
+        back_populates="instructor_classes",
+        foreign_keys=[instructor_id],
+    )
+    enrollments = db.relationship(
+        "Enrollment",
+        back_populates="class_",
+        cascade="all, delete-orphan",
+    )
+    sessions = db.relationship(
+        "AttendanceSession",
+        back_populates="class_",
+        cascade="all, delete-orphan",
+    )
 
 
 class Enrollment(db.Model):
@@ -52,7 +68,11 @@ class Enrollment(db.Model):
 class AttendanceSession(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     class_id = db.Column(db.Integer, db.ForeignKey("class.id", ondelete="CASCADE"), nullable=False)
-    instructor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    instructor_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     title = db.Column(db.String(160), nullable=False)
     session_date = db.Column(db.Date, nullable=False)
     start_time = db.Column(db.DateTime, nullable=False)
@@ -65,13 +85,25 @@ class AttendanceSession(db.Model):
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     class_ = db.relationship("Class", back_populates="sessions")
     instructor = db.relationship("User")
-    records = db.relationship("AttendanceRecord", back_populates="session", cascade="all, delete-orphan")
-    qr_tokens = db.relationship("QRToken", back_populates="session", cascade="all, delete-orphan")
+    records = db.relationship(
+        "AttendanceRecord",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
+    qr_tokens = db.relationship(
+        "QRToken",
+        back_populates="session",
+        cascade="all, delete-orphan",
+    )
 
 
 class QRToken(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    session_id = db.Column(db.Integer, db.ForeignKey("attendance_session.id", ondelete="CASCADE"), nullable=False)
+    session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     token_hash = db.Column(db.String(64), unique=True, nullable=False)
     expires_at = db.Column(db.DateTime, nullable=False)
     active = db.Column(db.Boolean, default=True, nullable=False)
@@ -81,19 +113,55 @@ class QRToken(db.Model):
 
 class AttendanceRecord(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    session_id = db.Column(db.Integer, db.ForeignKey("attendance_session.id", ondelete="CASCADE"), nullable=False)
-    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    student_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     status = db.Column(db.String(20), nullable=False)
-    recorded_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    recorded_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
     source = db.Column(db.String(20), default="qr", nullable=False)
     session = db.relationship("AttendanceSession", back_populates="records")
     student = db.relationship("User")
-    __table_args__ = (db.UniqueConstraint("session_id", "student_id", name="uq_attendance_record"),)
+    location_check = db.relationship(
+        "AttendanceLocationCheck", back_populates="record", uselist=False,
+        cascade="all, delete-orphan"
+    )
+    __table_args__ = (
+        db.UniqueConstraint("session_id", "student_id", name="uq_attendance_record"),
+    )
+
+
+class AttendanceLocationCheck(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    record_id = db.Column(db.Integer, db.ForeignKey("attendance_record.id", ondelete="CASCADE"),
+                          unique=True, nullable=False)
+    result = db.Column(db.String(20), nullable=False)
+    distance_meters = db.Column(db.Float)
+    accuracy_meters = db.Column(db.Float)
+    instructor_decision = db.Column(db.String(10))
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    reviewed_at = db.Column(db.DateTime)
+    checked_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    record = db.relationship("AttendanceRecord", back_populates="location_check")
 
 
 class AttendanceCorrection(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    record_id = db.Column(db.Integer, db.ForeignKey("attendance_record.id", ondelete="CASCADE"), nullable=False)
+    record_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_record.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     actor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
     old_status = db.Column(db.String(20), nullable=False)
     new_status = db.Column(db.String(20), nullable=False)
@@ -103,7 +171,11 @@ class AttendanceCorrection(db.Model):
 
 class PulseSession(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    attendance_session_id = db.Column(db.Integer, db.ForeignKey("attendance_session.id", ondelete="CASCADE"), nullable=False)
+    attendance_session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     active = db.Column(db.Boolean, default=False, nullable=False)
     pattern = db.Column(db.String(30), default="single", nullable=False)
     frequency = db.Column(db.Float, default=1.0, nullable=False)
@@ -115,7 +187,11 @@ class PulseSession(db.Model):
 
 class PulseEvent(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    pulse_session_id = db.Column(db.Integer, db.ForeignKey("pulse_session.id", ondelete="CASCADE"), nullable=False)
+    pulse_session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("pulse_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     sequence = db.Column(db.Integer, nullable=False)
     scheduled_at = db.Column(db.DateTime, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
@@ -123,7 +199,11 @@ class PulseEvent(db.Model):
 
 class Feedback(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    student_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     class_id = db.Column(db.Integer, db.ForeignKey("class.id", ondelete="CASCADE"), nullable=False)
     rating = db.Column(db.Integer, nullable=False)
     comment = db.Column(db.Text)
@@ -145,3 +225,17 @@ class AuditLog(db.Model):
     action = db.Column(db.String(80), nullable=False)
     details = db.Column(db.String(255))
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    actor = db.relationship("User")
+    scope = db.relationship(
+        "AuditLogScope", back_populates="audit_log", uselist=False,
+        cascade="all, delete-orphan"
+    )
+
+
+class AuditLogScope(db.Model):
+    audit_log_id = db.Column(db.Integer, db.ForeignKey("audit_log.id", ondelete="CASCADE"),
+                             primary_key=True)
+    class_id = db.Column(db.Integer, db.ForeignKey("class.id", ondelete="SET NULL"))
+    session_id = db.Column(db.Integer, db.ForeignKey("attendance_session.id", ondelete="SET NULL"))
+    subject_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    audit_log = db.relationship("AuditLog", back_populates="scope")

@@ -1,51 +1,169 @@
 # PUPScan
 
-A role-based university attendance system built with Flask, SQLite, Flask-SocketIO, and a responsive vanilla JavaScript frontend.
+PUPScan is a local attendance prototype. It runs on a Windows computer and can
+be opened in a browser on that computer or on a phone connected to the same
+Wi-Fi network.
 
-## Run locally
+## Move PUPScan to another Windows computer
 
-```powershell
-cd C:\path\to\PUPScan
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-py -m pip install -r requirements.txt
-py init_db.py
-py app.py
-```
+1. Stop PUPScan on the current computer by pressing `Ctrl+C` in the window
+   running the app.
+2. Copy the current `PUPScan` folder to a USB drive or a file-sharing service.
+   If you make a ZIP, create it from the current folder after your latest edits.
+3. Keep `instance\pupscan.db` in the copied folder. It contains the accounts
+   and attendance data. Do not share it if it contains real student data.
+4. Leave out `.venv`, `__pycache__`, and older ZIP files. Python environments
+   are specific to a computer and will be created again below.
+5. Do not copy certificate private keys. Generate a new HTTPS certificate on
+   the new computer by following the phone setup steps below.
 
-Open `http://localhost:5000`.
+## Run PUPScan on the new computer
 
-Students and instructors can create accounts from the sign-in page. Administrator
-accounts cannot self-register and must be created by an existing administrator.
-Choose **Create an account** on the sign-in screen; student registration requires a
-student ID.
+1. Install Python 3.11 or newer. Make sure the Python Launcher is installed.
+2. Open PowerShell in the copied `PUPScan` folder. In File Explorer, you can
+   open the folder, right-click an empty area, then choose **Open in Terminal**.
+3. Create a Python environment and install the app's packages:
+
+   ```powershell
+   py -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   ```
+
+4. Prepare the database:
+
+   ```powershell
+   .\.venv\Scripts\python.exe init_db.py
+   ```
+
+   This does not erase existing data. If the database is new and has no admin
+   account, it creates the demo accounts and a sample class.
+5. Start PUPScan:
+
+   ```powershell
+   .\.venv\Scripts\python.exe app.py
+   ```
+
+6. On the computer running PUPScan, open `http://127.0.0.1:5000`.
+7. Leave the PowerShell window open while using the app. Press `Ctrl+C` there
+   when you want to stop PUPScan.
+
+The default database location is `instance\pupscan.db`. Copy this file to keep
+the same accounts and records on the new computer. Without it, `init_db.py`
+creates a fresh demo database.
 
 ## Demo accounts
 
-These demo accounts are for local testing only:
+These accounts are for local testing only:
 
-- Administrator: `admin` / `Admin123!`
-- Instructor: `instructor` / `Instructor123!`
-- Student: `student` / `Student123!` (student ID `2024-00124`)
+| Role | Username | Password | Extra information |
+| --- | --- | --- | --- |
+| Administrator | `admin` | `Admin123!` | |
+| Instructor | `instructor` | `Instructor123!` | Display name: Professor Miggy |
+| Student | `student` | `Student123!` | Student ID: `2024-00124` |
 
-Remove or replace demo accounts before production use.
+Change these passwords and replace the demo data before any real use. Admin
+accounts cannot be created from the sign-up page. Students and instructors can
+select **Create an account** on the sign-in page.
 
-See [CHANGES.txt](./CHANGES.txt) for a summary of the project changes.
+## Open PUPScan on a phone
+
+Camera and location access require HTTPS when opening PUPScan from another
+device. This setup is for local testing on the same Wi-Fi network. Do not
+publish or port-forward this development server to the public internet.
+
+Generate a new certificate on the computer that will run PUPScan:
+
+1. Install [mkcert](https://github.com/FiloSottile/mkcert) from PowerShell:
+
+   ```powershell
+   winget install --id FiloSottile.mkcert --source winget
+   ```
+
+2. Close and reopen PowerShell. Open PowerShell as Administrator, run this
+   command to install the local certificate authority, then close that window:
+
+   ```powershell
+   mkcert -install
+   ```
+
+3. Open a regular PowerShell window in the copied `PUPScan` folder. Find the
+   new computer's Wi-Fi IPv4 address by running:
+
+   ```powershell
+   ipconfig
+   ```
+
+   Use the IPv4 address under the active Wi-Fi adapter. In the commands below,
+   replace `192.168.1.25` with that address.
+4. Create a certificate for that address:
+
+   ```powershell
+   mkcert -cert-file "$env:USERPROFILE\pupscan-cert.pem" -key-file "$env:USERPROFILE\pupscan-key.pem" 192.168.1.25 localhost 127.0.0.1
+   ```
+
+5. In the same PowerShell window, set the certificate paths and start PUPScan:
+
+   ```powershell
+   $env:PUPSCAN_TLS_CERT = "$env:USERPROFILE\pupscan-cert.pem"
+   $env:PUPSCAN_TLS_KEY = "$env:USERPROFILE\pupscan-key.pem"
+   .\.venv\Scripts\python.exe app.py
+   ```
+
+6. Allow Python through Windows Firewall on private networks if Windows asks.
+   Connect the phone to the same Wi-Fi and open
+   `https://192.168.1.25:5000`, using the actual IPv4 address.
+7. To avoid a browser certificate warning, install the public `rootCA.pem` on
+   the phone. Run `mkcert -CAROOT` on the new computer to find the folder
+   containing it. On Android, install it as a CA certificate in the phone's
+   security settings. Settings names vary by Android version.
+
+Never copy or share `rootCA-key.pem`. The certificate is specific to the new
+computer's IP address. If that address changes, create a new certificate and
+install that computer's public root certificate on the phone. QR scanning and
+light-pulse synchronization also need internet access to download their
+libraries when those features are used.
 
 ## Test workflow
 
-1. Sign in as the instructor and create a subject class with its course code, section, and schedule.
-2. Sign in as the student and open My Classes to enroll in that class.
-3. Sign back in as the instructor, create a draft attendance session for the class, review it, and start it.
-4. Sign in as the student in another browser/session and scan the generated QR code.
-5. Verify duplicate scans are rejected and inactive tokens expire or stop working.
-6. Use Light Pulse Synchronization only as a screen-illumination aid; it does not mark attendance.
-7. End the session. Administrators can review classes, sessions, and attendance from Monitoring.
+1. Sign in as Professor Miggy and create a class.
+2. Sign in as the student and enroll in that class.
+3. Sign back in as the instructor. Create and start an attendance session.
+4. Open **Scan Attendance** on the student's phone and scan the session QR code.
+5. Review any attendance marked **Pending review** from the instructor's live
+   session monitor. Duplicate scans are rejected.
+6. End the attendance session when finished.
 
-Camera scanning requires a camera-capable browser and camera permission. Use `http://127.0.0.1:5000` on the same computer, or HTTPS when accessing the app from another device; browsers block camera access on ordinary HTTP LAN addresses.
+## Location, time, and activity logs
 
-Run a basic application smoke test with:
+- At each scan, PUPScan requests the student's location and checks it against
+  the campus geofence. The default center is `14.699749, 121.0821838`, with a
+  100-meter radius. Set `PUPSCAN_CAMPUS_LATITUDE`,
+  `PUPSCAN_CAMPUS_LONGITUDE`, and `PUPSCAN_GEOFENCE_RADIUS_METERS` before
+  starting the app to change it.
+- Only the calculated distance, reported accuracy, and check result are stored.
+  Raw coordinates are not retained. If location is unavailable, outside the
+  fence, or too imprecise, the attendance is marked **Pending review**.
+- Attendance and activity timestamps are stored as UTC and displayed in the
+  browser's local time zone. Keep the computer and phone clocks and time zones
+  correct.
+- The **Activity Log** is available to all roles. Administrators see all events,
+  instructors see activity for their assigned classes, and students see their
+  own activity and events involving their attendance.
+
+Geolocation is a helpful validation signal, not tamper-proof proof of physical
+presence. Keep an instructor review process for exceptions and disputes.
+
+## Light-pulse synchronization
+
+Light sync flashes the student's screen during an active session. The student
+must be signed in and have **Scan Attendance** open. It does not record
+attendance or replace the QR scan. Flashes are limited to 2 Hz and 400 ms.
+Avoid using this feature if sensitive to flashing lights.
+
+## Tests
+
+Run the automated tests from the project folder:
 
 ```powershell
-py -m compileall -q .
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```

@@ -4,6 +4,37 @@ let currentUser = null;
 let page = "Dashboard";
 let dashboardData = null;
 let scanner = null;
+const externalScriptLoads = new Map();
+
+function loadExternalScript(url, globalName) {
+  if (typeof window[globalName] === "function") return Promise.resolve();
+  if (!externalScriptLoads.has(url)) {
+    const loading = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      const timeout = setTimeout(() => {
+        script.remove();
+        reject(new Error("Timed out loading this feature. Check your internet connection and try again."));
+      }, 15000);
+      script.async = true;
+      script.src = url;
+      script.onload = () => {
+        clearTimeout(timeout);
+        if (typeof window[globalName] === "function") resolve();
+        else reject(new Error("This feature could not be initialized. Try again."));
+      };
+      script.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error("Could not load this feature. Check your internet connection and try again."));
+      };
+      document.head.appendChild(script);
+    }).catch(error => {
+      externalScriptLoads.delete(url);
+      throw error;
+    });
+    externalScriptLoads.set(url, loading);
+  }
+  return externalScriptLoads.get(url);
+}
 
 async function api(path, options = {}) {
   const opts = { ...options, headers: { "Content-Type": "application/json", "X-CSRFToken": csrf, ...(options.headers || {}) } };
@@ -51,7 +82,6 @@ function renderLogin() {
         <button class="primary" type="submit">Sign in</button>
       </form>
       <p class="signup-prompt">New student or instructor? <button id="signupButton" class="text-button" type="button">Create an account</button></p>
-      <p class="auth-note">Administrator accounts are managed by an existing administrator.</p>
     </section>
   </main>`;
   document.querySelector("#signupButton").onclick = renderSignup;
@@ -117,9 +147,9 @@ function renderSignup() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "System Activity"],
-  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback"],
-  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications"]
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log"],
+  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
+  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
 };
 
 function renderShell() {
@@ -129,7 +159,7 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Menu">☰</button><div class="topbar-title">${esc(page)}</div>${currentUser.role !== "Student" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><div class="topbar-title">${esc(page)}</div>${currentUser.role !== "Student" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
@@ -139,12 +169,18 @@ function renderShell() {
     currentUser = null;
     renderLogin();
   };
-  document.querySelector("#menuButton").onclick = () => document.querySelector(".sidebar").classList.toggle("open");
+  document.querySelector("#menuButton").onclick = event => {
+    const button = event.currentTarget;
+    const isOpen = document.querySelector(".sidebar").classList.toggle("open");
+    button.textContent = isOpen ? "×" : "☰";
+    button.setAttribute("aria-label", isOpen ? "Close menu" : "Open menu");
+    button.setAttribute("aria-expanded", String(isOpen));
+  };
   navigate(page);
 }
 
 function navIcon(name) {
-  return ({Dashboard:"◫", Students:"♙", Instructors:"♙", Classes:"▤", Reports:"▥", "System Activity":"◷",
+  return ({Dashboard:"◫", Students:"♙", Instructors:"♙", Classes:"▤", Reports:"▥", "Activity Log":"◷",
     "My Classes":"▤", "Attendance Sessions":"◉", "Live Attendance":"▦", Feedback:"☆",
     "Scan Attendance":"▦", "My Attendance":"☷", Notifications:"!"}[name] || "•");
 }
@@ -170,10 +206,17 @@ function navigate(name) {
   else if (name === "Scan Attendance") renderScanner(main);
   else if (name === "My Attendance") renderMyAttendance(main);
   else if (name === "Reports") renderReports(main);
+  else if (name === "Activity Log") renderActivityLog(main);
   else if (name === "Feedback") renderFeedback(main);
   else if (name === "Notifications") renderNotifications(main);
   else main.innerHTML = `<section class="panel"><h2>${esc(name)}</h2><p class="muted">No recent activity.</p></section>`;
   document.querySelector(".sidebar")?.classList.remove("open");
+  const menuButton=document.querySelector("#menuButton");
+  if(menuButton){
+    menuButton.textContent="☰";
+    menuButton.setAttribute("aria-label","Open menu");
+    menuButton.setAttribute("aria-expanded","false");
+  }
 }
 
 async function renderDashboard(main) {
@@ -182,7 +225,7 @@ async function renderDashboard(main) {
     main.innerHTML = `<div class="stats-grid">
       ${stat("Total students", dashboardData.students)}${stat("Instructors", dashboardData.instructors)}
       ${stat("Classes", dashboardData.classes)}${stat("Sessions", dashboardData.sessions)}
-      </div><section class="panel"><div class="panel-head"><h2>Recent system activity</h2></div>
+      </div><section class="panel"><div class="panel-head"><h2>Recent system activity</h2><button class="secondary" data-go="Activity Log">View all</button></div>
       ${dashboardData.activity.length ? `<div class="activity-list">${dashboardData.activity.map(x =>
         `<div class="activity-row"><span>◷</span><div><strong>${esc(x.action.replaceAll("_"," "))}</strong><small>${esc(x.details)} · ${esc(new Date(x.time).toLocaleString())}</small></div></div>`).join("")}</div>` :
         `<p class="muted">No activity yet.</p>`}</section>`;
@@ -203,6 +246,25 @@ async function renderDashboard(main) {
   }
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
 }
+
+async function renderActivityLog(main, pageNumber=1) {
+  const data=await api(`/api/activity?page=${pageNumber}`,{method:"GET"});
+  const scopeDescription=currentUser.role==="Administrator"
+    ?"All recorded system events."
+    :currentUser.role==="Instructor"
+      ?"Your actions and activity in classes assigned to you."
+      :"Your actions and events directly involving your account or attendance.";
+  const rows=data.items.map(item=>`<tr><td>${esc(item.actor)}<small class="table-subtext">${esc(item.actor_role)}</small></td>
+    <td>${esc(item.action.replaceAll("_"," "))}</td><td>${esc(item.details||"No details")}</td>
+    <td>${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
+  main.innerHTML=`<section class="panel"><div class="panel-head"><h2>Activity log</h2><span class="chip">${data.total} events</span></div>
+    <p class="muted">${scopeDescription} Events are shown newest first.</p>
+    ${rows?`<div class="table-wrap"><table><thead><tr><th>Actor</th><th>Activity</th><th>Details</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="muted">No activity is available for your role yet.</p>`}
+    <div class="form-actions"><button id="previousActivity" class="secondary" ${pageNumber<=1?"disabled":""}>Previous</button>
+    <span class="muted">Page ${data.page}</span><button id="nextActivity" class="secondary" ${data.has_more?"":"disabled"}>Next</button></div></section>`;
+  document.querySelector("#previousActivity").onclick=()=>renderActivityLog(main,pageNumber-1);
+  document.querySelector("#nextActivity").onclick=()=>renderActivityLog(main,pageNumber+1);
+}
 function stat(label, value) {
   return `<article class="stat-card"><span>${esc(label)}</span><strong>${esc(value)}</strong></article>`;
 }
@@ -212,6 +274,24 @@ function table(headers, rows) {
     <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td>${i===2 && ["Present","Late","Absent"].includes(v) ? statusChip(v) : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 function statusChip(status) { return `<span class="chip ${status.toLowerCase()=="present"?"green":status.toLowerCase()=="late"?"amber":"red"}">${esc(status)}</span>`; }
+function attendanceStatusChip(status) {
+  const tone = status === "Present" ? "green" : status === "Late" || status === "Pending review" ? "amber" : "red";
+  return `<span class="chip ${tone}">${esc(status)}</span>`;
+}
+function liveRecordsMarkup(records) {
+  if (!records.length) return `<p class="muted">No records available.</p>`;
+  const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
+  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
+    ${records.map(r => {
+      const location = r.location;
+      const distance = location && location.distance_meters != null
+        ? `${location.distance_meters} m / ±${location.accuracy_meters} m` : "Not available";
+      const actions = r.status === "Pending review"
+        ? `<div class="session-actions"><button class="primary" data-review="allow" data-record="${r.id}">Allow</button><button class="danger" data-review="deny" data-record="${r.id}">Deny</button></div>`
+        : location && location.decision ? esc(location.decision === "allow" ? "Allowed" : "Denied") : "Not reviewed";
+      return `<tr><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+}
 
 async function renderUsers(main, role) {
   const users = await api(`/api/users?role=${role}`, { method:"GET" });
@@ -226,7 +306,7 @@ async function renderUsers(main, role) {
   const userTable=document.querySelector("#userTable");
   function drawUsers(rows) {
     userTable.innerHTML=table(["Name","Username","ID","Status","Action"],rows.map(u=>[
-      u.name,u.username,u.student_id||"—",u.active?"Active":"Inactive",""
+      u.name,u.username,u.student_id||"Not assigned",u.active?"Active":"Inactive",""
     ]));
     userTable.querySelectorAll("tbody tr").forEach((row,index)=>{
       const user=rows[index];
@@ -291,7 +371,7 @@ async function renderClasses(main) {
 async function renderAdminMonitoring(main) {
   const data=await api("/api/admin/monitor",{method:"GET"});
   const active=data.sessions.filter(s=>s.status==="active").length;
-  const records=data.attendance.map(r=>[r.student,r.student_id||"—",r.class,r.section,r.status,new Date(r.recorded_at).toLocaleString()]);
+  const records=data.attendance.map(r=>[r.student,r.student_id||"Not assigned",r.class,r.section,r.status,new Date(r.recorded_at).toLocaleString()]);
   main.innerHTML=`<div class="stats-grid">${stat("Classes",data.classes.length)}${stat("Attendance sessions",data.sessions.length)}${stat("Active sessions",active)}${stat("Recent attendance records",data.attendance.length)}</div>
     <section class="panel"><h2>All classes and enrollment</h2>${data.classes.length?table(["Course","Code","Section","Instructor","Students"],data.classes.map(c=>[c.name,c.code,c.section,c.instructor,c.students])):'<p class="muted">No classes have been created.</p>'}</section>
     <section class="panel"><h2>All attendance sessions</h2>${data.sessions.length?table(["Session","Course","Section","Date","Status","Recorded"],data.sessions.map(s=>[s.title,s.class,s.section,s.session_date,s.status,s.records.length])):'<p class="muted">No attendance sessions have been created.</p>'}</section>
@@ -337,28 +417,88 @@ async function renderLiveMonitor(main, sessionId, qrData) {
   if(!qrData&&s.status==="active"){
     try{const data=await api(`/api/sessions/${sessionId}/start`,{method:"POST",body:"{}"});if(data.qr)qrData=data.qr;}catch(e){}
   }
-  main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)} — Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
+  main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
     ${qrData?`<img class="session-qr" src="${qrData}" alt="Session QR code">`:"<p class=\"muted\">QR is available while the session is active.</p>"}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
-    <section class="panel"><h2>Live records</h2><div id="liveRecords">${table(["Student","Status","Recorded"],s.records.map(r=>[r.student,r.status,new Date(r.recorded_at).toLocaleTimeString()]))}</div></section></div>
-    <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only. This feature does not mark attendance.</p>
-      <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="5" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="2000" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
+    <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Allow records you verify; deny the others.</p><div id="liveRecords">${liveRecordsMarkup(s.records)}</div></section></div>
+    <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only; this does not mark attendance. Avoid using if you are sensitive to flashing lights.</p>
+      <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="2" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="400" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
       <div class="session-actions"><button id="startPulse" class="primary">Start synchronization</button><button id="stopPulse" class="secondary">Stop</button></div><p id="pulseStatus" class="muted">Disconnected</p></section>`;
   document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session?")){await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast("Session ended");navigate("Attendance Sessions");}};
-  const socket=io();
-  socket.on("connect",()=>socket.emit("join_pulse",{session_id:sessionId}));
-  socket.on("pulse_status",()=>document.querySelector("#pulseStatus").textContent="Connected to timing authority");
-  socket.on("pulse_error",d=>document.querySelector("#pulseStatus").textContent=d.message);
-  socket.on("disconnect",()=>document.querySelector("#pulseStatus").textContent="Disconnected");
-  socket.on("pulse_started",()=>document.querySelector("#pulseStatus").textContent="Synchronization started");
-  socket.on("pulse_stopped",()=>document.querySelector("#pulseStatus").textContent="Synchronization stopped");
-  document.querySelector("#startPulse").onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"start",pattern:document.querySelector("#pulsePattern").value,frequency:Number(document.querySelector("#pulseFrequency").value),flash_duration:Number(document.querySelector("#pulseDuration").value),pulse_count:Number(document.querySelector("#pulseCount").value)});
-  document.querySelector("#stopPulse").onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"stop"});
-  setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){const old=document.querySelector("#liveRecords");if(old)old.innerHTML=table(["Student","Status","Recorded"],item.records.map(r=>[r.student,r.status,new Date(r.recorded_at).toLocaleTimeString()]));}},3000);
+  document.querySelector("#liveRecords").onclick=async event=>{
+    const button=event.target.closest("[data-review]");
+    if(!button)return;
+    const decision=button.dataset.review;
+    const action=decision==="allow"?"allow this attendance record":"deny this attendance record";
+    if(!confirm(`Are you sure you want to ${action}?`))return;
+    button.disabled=true;
+    try {
+      await api(`/api/attendance/${button.dataset.record}/review`,{method:"POST",body:JSON.stringify({decision})});
+      const fresh=await api("/api/sessions",{method:"GET"});
+      const item=fresh.find(x=>x.id===sessionId);
+      document.querySelector("#liveRecords").innerHTML=liveRecordsMarkup(item.records);
+      toast(`Attendance ${decision==="allow"?"approved":"denied"}`);
+    } catch(e) { button.disabled=false; toast(e.message); }
+  };
+  const pulseStatus=document.querySelector("#pulseStatus");
+  const startPulse=document.querySelector("#startPulse");
+  const stopPulse=document.querySelector("#stopPulse");
+  startPulse.disabled=true;
+  stopPulse.disabled=true;
+  pulseStatus.textContent="Loading synchronization controls...";
+  loadExternalScript("https://cdn.socket.io/4.7.5/socket.io.min.js","io").then(()=>{
+    if(!pulseStatus.isConnected)return;
+    const socket=window.io();
+    socket.on("connect",()=>{
+      pulseStatus.textContent="Connecting to student devices...";
+      socket.emit("join_pulse",{session_id:sessionId});
+    });
+    socket.on("pulse_status",()=>{
+      pulseStatus.textContent="Connected to timing authority";
+      startPulse.disabled=false;
+      stopPulse.disabled=false;
+    });
+    socket.on("connect_error",()=>{
+      pulseStatus.textContent="Could not connect. Check HTTPS and your network.";
+      startPulse.disabled=true;
+      stopPulse.disabled=true;
+    });
+    socket.on("pulse_error",d=>{
+      pulseStatus.textContent=d.message;
+      startPulse.disabled=true;
+      stopPulse.disabled=true;
+    });
+    socket.on("disconnect",()=>{
+      pulseStatus.textContent="Disconnected";
+      startPulse.disabled=true;
+      stopPulse.disabled=true;
+    });
+    socket.on("pulse_started",()=>pulseStatus.textContent="Synchronization started");
+    socket.on("pulse_stopped",()=>pulseStatus.textContent="Synchronization stopped");
+    startPulse.onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"start",pattern:document.querySelector("#pulsePattern").value,frequency:Number(document.querySelector("#pulseFrequency").value),flash_duration:Number(document.querySelector("#pulseDuration").value),pulse_count:Number(document.querySelector("#pulseCount").value)});
+    stopPulse.onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"stop"});
+  }).catch(error=>{
+    if(pulseStatus.isConnected)pulseStatus.textContent=`Synchronization controls unavailable: ${error.message}`;
+  });
+  setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){const old=document.querySelector("#liveRecords");if(old)old.innerHTML=liveRecordsMarkup(item.records);}},3000);
+}
+
+function getAttendanceLocation() {
+  if (!navigator.geolocation) return Promise.resolve(null);
+  return new Promise(resolve => navigator.geolocation.getCurrentPosition(
+    position => resolve({
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+      accuracy: position.coords.accuracy,
+    }),
+    () => resolve(null),
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+  ));
 }
 
 function renderScanner(main) {
-  main.innerHTML=`<div class="scanner-layout"><section class="panel scanner-card"><h2>Scan attendance QR</h2><p class="muted">Allow camera access, then point the camera at the QR code displayed by your instructor.</p><div id="qrReader"></div><p id="scanMessage" class="muted" role="status">Camera not started</p><button id="startScanner" class="primary">Start camera</button></section></div>`;
+  main.innerHTML=`<div class="scanner-layout"><section class="panel scanner-card"><h2>Scan attendance QR</h2><p class="muted">Allow camera access, then point the camera at the QR code displayed by your instructor. Your location is requested for this scan; only its distance and accuracy are saved. If location is unavailable or inconclusive, your instructor will review the attendance.</p><p id="pulseMessage" class="muted" role="status">Light sync connects when an active session is available. It may flash this screen; avoid using it if you are sensitive to flashing lights.</p><div id="qrReader"></div><p id="scanMessage" class="muted" role="status">Camera not started</p><button id="startScanner" class="primary">Start camera</button></section></div>`;
+  let scanInProgress=false;
   document.querySelector("#startScanner").onclick=async event=>{
     const button=event.currentTarget;
     const message=document.querySelector("#scanMessage");
@@ -368,28 +508,36 @@ function renderScanner(main) {
       if(!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         throw new Error("Camera access requires HTTPS or localhost. Open PUPScan at http://127.0.0.1:5000 and allow camera permission.");
       }
-      if(typeof window.Html5Qrcode!=="function") {
-        throw new Error("QR scanner could not load. Check your internet connection, then reload this page.");
-      }
+      await loadExternalScript("https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js","Html5Qrcode");
       const cameras=await Promise.race([
-        Html5Qrcode.getCameras(),
+        window.Html5Qrcode.getCameras(),
         new Promise((_,reject)=>setTimeout(()=>reject(new Error("Camera permission is still pending. Respond to the browser prompt or allow camera access in site settings.")),15000))
       ]);
       if(!cameras.length) throw new Error("No camera was detected. Connect or enable a camera and check browser permissions.");
       const camera=cameras.find(c=>/back|rear|environment/i.test(c.label))||cameras[0];
-      scanner=new Html5Qrcode("qrReader");
+      scanner=new window.Html5Qrcode("qrReader");
       await scanner.start(camera.id,{fps:10,qrbox:{width:250,height:250}},async text=>{
+        if(scanInProgress)return;
+        scanInProgress=true;
         try {
           const url=new URL(text,location.origin);
           const token=url.searchParams.get("token");
           if(!token) throw new Error("Invalid PUPScan QR code");
-          const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token})});
-          message.textContent=`Attendance recorded: ${result.status}`;
-          button.disabled=false;
+          message.textContent="Requesting location to validate this scan…";
+          const position=await getAttendanceLocation();
+          const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token,location:position})});
+          message.textContent=result.status==="Pending review"
+            ? `Attendance submitted for instructor review (location ${result.location_result}).`
+            : `Attendance recorded: ${result.status} (location verified).`;
           await scanner.stop();
           await scanner.clear();
           scanner=null;
-        } catch(e) { message.textContent=e.message; }
+          button.disabled=true;
+          button.textContent="Attendance submitted";
+        } catch(e) {
+          message.textContent=e.message;
+          scanInProgress=false;
+        }
       });
       message.textContent=`Camera ready${camera.label?`: ${camera.label}`:""}. Point it at the instructor’s active QR code.`;
       button.textContent="Camera started";
@@ -408,14 +556,31 @@ function renderScanner(main) {
       button.textContent="Try camera again";
     }
   };
-  api("/api/sessions",{method:"GET"}).then(sessions=>{
+  api("/api/sessions",{method:"GET"}).then(async sessions=>{
     const active=sessions.find(s=>s.status==="active");
-    if(!active)return;
-    const socket=io();
-    socket.on("connect",()=>socket.emit("join_pulse",{session_id:active.id}));
+    const pulseMessage=document.querySelector("#pulseMessage");
+    if(!active) {
+      if(pulseMessage)pulseMessage.textContent="No active session for light sync.";
+      return;
+    }
+    await loadExternalScript("https://cdn.socket.io/4.7.5/socket.io.min.js","io");
+    if(!pulseMessage?.isConnected)return;
+    const socket=window.io();
+    socket.on("connect",()=>{
+      pulseMessage.textContent="Connecting to light sync...";
+      socket.emit("join_pulse",{session_id:active.id});
+    });
+    socket.on("pulse_status",()=>pulseMessage.textContent="Connected to light sync.");
+    socket.on("pulse_error",data=>pulseMessage.textContent=`Light sync unavailable: ${data.message}`);
+    socket.on("connect_error",()=>pulseMessage.textContent="Light sync connection failed. Check HTTPS and your network.");
     socket.on("pulse_started",data=>{
-      document.querySelector("#scanMessage").textContent="Pulse synchronization started";
-      const scheduled=new Date(data.scheduled_at).getTime();
+      pulseMessage.textContent="Light sync signal received.";
+      const timestamp=data.scheduled_at;
+      const scheduled=Date.parse(/[zZ]|[+-]\d{2}:\d{2}$/.test(timestamp)?timestamp:`${timestamp}Z`);
+      if(!Number.isFinite(scheduled)) {
+        pulseMessage.textContent="Light sync received invalid timing data.";
+        return;
+      }
       const interval=Math.max(200,1000/data.frequency);
       for(let i=0;i<data.pulse_count;i++){
         setTimeout(()=>{
@@ -424,7 +589,10 @@ function renderScanner(main) {
         },Math.max(0,scheduled-Date.now()+i*interval));
       }
     });
-    socket.on("pulse_stopped",()=>document.querySelector("#scanMessage").textContent="Pulse synchronization stopped");
+    socket.on("pulse_stopped",()=>pulseMessage.textContent="Light sync stopped.");
+  }).catch(error=>{
+    const pulseMessage=document.querySelector("#pulseMessage");
+    if(pulseMessage)pulseMessage.textContent=`Light sync unavailable: ${error.message}`;
   });
 }
 
