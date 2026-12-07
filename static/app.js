@@ -5,6 +5,8 @@ let page = "Dashboard";
 let dashboardData = null;
 let scanner = null;
 const externalScriptLoads = new Map();
+const YEAR_LEVELS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other"];
+const SUBJECT_INITIAL_IGNORED_WORDS = new Set(["a", "an", "and", "for", "in", "of", "on", "the", "to"]);
 
 function loadExternalScript(url, globalName) {
   if (typeof window[globalName] === "function") return Promise.resolve();
@@ -59,6 +61,20 @@ function esc(value) {
   return div.innerHTML;
 }
 
+function bindPasswordToggles() {
+  document.querySelectorAll("[data-password-toggle]").forEach(toggle => {
+    const input = document.getElementById(toggle.dataset.passwordToggle);
+    if (!input) throw new Error("Password toggle field was not found");
+    toggle.onclick = () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      toggle.textContent = show ? "Hide" : "Show";
+      toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      toggle.setAttribute("aria-pressed", String(show));
+    };
+  });
+}
+
 async function init() {
   const csrfData = await fetch("/api/csrf").then(r => r.json());
   csrf = csrfData.token;
@@ -78,12 +94,16 @@ function renderLogin() {
       <h1>Welcome back</h1><p>Sign in to the attendance system</p>
       <form id="loginForm">
         <label>Username or student ID<input name="username" autocomplete="username" required></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="password-group"><label for="loginPassword">Password</label><div class="password-field">
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
+          <button class="password-toggle" type="button" data-password-toggle="loginPassword" aria-controls="loginPassword" aria-label="Show password" aria-pressed="false">Show</button>
+        </div></div>
         <button class="primary" type="submit">Sign in</button>
       </form>
       <p class="signup-prompt">New student or instructor? <button id="signupButton" class="text-button" type="button">Create an account</button></p>
     </section>
   </main>`;
+  bindPasswordToggles();
   document.querySelector("#signupButton").onclick = renderSignup;
   document.querySelector("#loginForm").addEventListener("submit", async event => {
     event.preventDefault();
@@ -108,16 +128,23 @@ function renderSignup() {
         <label>Account type<select name="role" id="signupRole" required><option value="Student">Student</option><option value="Instructor">Instructor</option></select></label>
         <label>Full name<input name="name" autocomplete="name" maxlength="120" required></label>
         <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="80" required></label>
-        <label>Email (optional)<input name="email" type="email" autocomplete="email" maxlength="120"></label>
+        <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
         <label id="studentIdField">Student ID<input name="student_id" id="signupStudentId" maxlength="30" required></label>
-        <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-        <label>Confirm password<input name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <div class="password-group"><label for="signupPassword">Password</label><div class="password-field">
+          <input id="signupPassword" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <button class="password-toggle" type="button" data-password-toggle="signupPassword" aria-controls="signupPassword" aria-label="Show password" aria-pressed="false">Show</button>
+        </div></div>
+        <div class="password-group"><label for="signupConfirmPassword">Confirm password</label><div class="password-field">
+          <input id="signupConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <button class="password-toggle" type="button" data-password-toggle="signupConfirmPassword" aria-controls="signupConfirmPassword" aria-label="Show password" aria-pressed="false">Show</button>
+        </div></div>
         <button class="primary" type="submit">Create account</button>
       </form>
       <p class="signup-prompt">Already registered? <button id="backToLogin" class="text-button" type="button">Sign in</button></p>
       <p class="auth-note">Administrator accounts cannot be created through public sign-up.</p>
     </section>
   </main>`;
+  bindPasswordToggles();
   const roleSelect=document.querySelector("#signupRole");
   const studentId=document.querySelector("#signupStudentId");
   roleSelect.addEventListener("change",()=>{
@@ -187,6 +214,19 @@ function navIcon(name) {
 function initials(name) {
   return name.split(/\s+/).map(x => x[0]).slice(0, 2).join("").toUpperCase();
 }
+function subjectInitials(name) {
+  const words = String(name || "").match(/[A-Za-z0-9]+/g) || [];
+  const trailingNumbers = [];
+  while (words.length && /^\d+$/.test(words[words.length - 1])) {
+    trailingNumbers.unshift(words.pop());
+  }
+  const acronym = words
+    .filter(word => !SUBJECT_INITIAL_IGNORED_WORDS.has(word.toLowerCase()))
+    .map(word => word[0])
+    .join("")
+    .toUpperCase();
+  return [acronym, ...trailingNumbers].filter(Boolean).join(" ") || String(name || "");
+}
 function navigate(name) {
   page = name;
   if (scanner) { scanner.clear().catch(() => {}); scanner = null; }
@@ -235,13 +275,13 @@ async function renderDashboard(main) {
       ${stat("Enrolled students", dashboardData.classes.reduce((n,c)=>n+c.students,0))}
       ${stat("Recent records", dashboardData.recent.length)}</div>
       <section class="panel"><div class="panel-head"><h2>Assigned classes</h2><button class="secondary" data-go="My Classes">View all</button></div>
-      ${dashboardData.classes.length ? dashboardData.classes.map(c => `<div class="class-row"><div class="class-icon">${esc(c.code.slice(0,3))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.schedule)} · ${c.students} students</small></div></div>`).join("") : `<p class="muted">No classes assigned.</p>`}</section>
+      ${dashboardData.classes.length ? dashboardData.classes.map(c => `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${c.students} students</small></div></div>`).join("") : `<p class="muted">No classes assigned.</p>`}</section>
       <section class="panel"><h2>Recent attendance</h2>${table(["Student","Class","Status","Time"], dashboardData.recent.map(r => [r.student,r.class,r.status,new Date(r.time).toLocaleString()]))}</section>`;
   } else {
     main.innerHTML = `<div class="stats-grid">${stat("Attendance", dashboardData.percentage+"%")}
       ${stat("Present", dashboardData.present)}${stat("Late", dashboardData.late)}${stat("Absent", dashboardData.absent)}</div>
       <div class="dashboard-grid"><section class="panel"><h2>Enrolled subjects</h2>${dashboardData.classes.length ? dashboardData.classes.map(c =>
-        `<div class="class-row"><div class="class-icon">${esc(c.code.slice(0,3))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.section)} · ${esc(c.schedule)} · ${esc(c.instructor)}</small></div></div>`).join("") : `<p class="muted">No enrolled classes.</p>`}</section>
+        `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${esc(c.instructor)}</small></div></div>`).join("") : `<p class="muted">No enrolled classes.</p>`}</section>
       <section class="panel"><h2>Recent attendance</h2>${table(["Class","Status","Recorded"], dashboardData.records.map(r => [r.class,r.status,new Date(r.time).toLocaleString()]))}</section></div>`;
   }
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
@@ -300,7 +340,7 @@ async function renderUsers(main, role) {
     <div id="userTable"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
       <label>Name<input name="name" required></label><label>Username<input name="username" required></label>
-      <label>Email<input name="email" type="email"></label>${role==="Student"?'<label>Student ID<input name="student_id"></label>':""}
+      <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>${role==="Student"?'<label>Student ID<input name="student_id"></label>':""}
       <label>Temporary password<input name="password" type="password" minlength="8" required></label>
       <input type="hidden" name="role" value="${role}"><div class="form-actions"><button type="button" id="cancelUser" class="secondary">Cancel</button><button class="primary" type="submit">Create account</button></div></form></dialog>`;
   const userTable=document.querySelector("#userTable");
@@ -345,27 +385,258 @@ async function renderUsers(main, role) {
   };
 }
 
+function subjectBrowserMarkup(classes) {
+  const sections = [...new Set(classes.map(c => c.section).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  const years = [...new Set(classes.map(c => c.year_level || "Other"))]
+    .sort((a, b) => YEAR_LEVELS.indexOf(a) - YEAR_LEVELS.indexOf(b));
+  return `<div class="subject-toolbar">
+    <label class="subject-search">Search subjects<input id="subjectSearch" type="search" placeholder="Name, code, section, or instructor"></label>
+    <label>Year level<select id="subjectYearFilter"><option value="">All years</option>${years.map(year => `<option value="${esc(year)}">${esc(year === "Other" ? "Other or not specified" : year)}</option>`).join("")}</select></label>
+    <label>Section<select id="subjectSectionFilter"><option value="">All sections</option>${sections.map(section => `<option value="${esc(section)}">${esc(section)}</option>`).join("")}</select></label>
+    <label>Group by<select id="subjectGroup"><option value="year">Year level</option><option value="section">Section</option><option value="none">No grouping</option></select></label>
+    <label>Sort by<select id="subjectSort"><option value="name">Subject name</option><option value="section">Section</option><option value="year">Year level</option><option value="instructor">Instructor</option><option value="code">Course code</option></select></label>
+  </div><div id="subjectResults" aria-live="polite"></div>`;
+}
+
+function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMessage }) {
+  const results = document.querySelector("#subjectResults");
+  const search = document.querySelector("#subjectSearch");
+  const yearFilter = document.querySelector("#subjectYearFilter");
+  const sectionFilter = document.querySelector("#subjectSectionFilter");
+  const groupSelect = document.querySelector("#subjectGroup");
+  const sortSelect = document.querySelector("#subjectSort");
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+  function renderCards() {
+    const query = search.value.trim().toLowerCase();
+    const sortBy = sortSelect.value;
+    const groupBy = groupSelect.value;
+    const yearIndex = value => {
+      const index = YEAR_LEVELS.indexOf(value || "Other");
+      return index < 0 ? YEAR_LEVELS.length : index;
+    };
+    const compare = (left, right) => {
+      let result;
+      if (sortBy === "year") {
+        result = yearIndex(left.year_level) - yearIndex(right.year_level);
+      } else {
+        const leftValue = sortBy === "section" ? left.section
+          : sortBy === "instructor" ? left.instructor : sortBy === "code" ? left.code : left.name;
+        const rightValue = sortBy === "section" ? right.section
+          : sortBy === "instructor" ? right.instructor : sortBy === "code" ? right.code : right.name;
+        result = collator.compare(leftValue || "", rightValue || "");
+      }
+      if (result === 0) result = collator.compare(left.name || "", right.name || "");
+      return result;
+    };
+    const filtered = classes.filter(course => {
+      const searchable = [course.name, course.code, course.section, course.year_level, course.instructor]
+        .join(" ").toLowerCase();
+      return (!query || searchable.includes(query))
+        && (!yearFilter.value || (course.year_level || "Other") === yearFilter.value)
+        && (!sectionFilter.value || course.section === sectionFilter.value);
+    }).sort(compare);
+
+    if (!classes.length) {
+      results.innerHTML = `<p class="muted">${esc(emptyMessage)}</p>`;
+      return;
+    }
+    if (!filtered.length) {
+      results.innerHTML = '<p class="muted">No subjects match these filters.</p>';
+      return;
+    }
+
+    const cardMarkup = course => {
+      const requestCount = Number(course.pending_requests) || 0;
+      const reviewButton = !isStudent && requestCount
+        ? `<button class="secondary" data-enrollment-requests="${course.id}">Review ${requestCount} request${requestCount === 1 ? "" : "s"}</button>`
+        : "";
+      const requestStatus = course.enrollment_status || "none";
+      const action = isStudent
+        ? course.enrolled || requestStatus === "approved"
+          ? '<span class="chip green">Enrolled</span>'
+          : requestStatus === "pending"
+            ? '<span class="chip amber">Pending approval</span>'
+            : requestStatus === "rejected"
+              ? `<span class="chip red">Request declined</span><button class="primary" data-join="${course.id}">Request again</button>`
+              : `<button class="primary" data-join="${course.id}">Request enrollment</button>`
+        : isAdministrator
+          ? `<span class="chip">${course.students} students</span><button class="secondary" data-enroll="${course.id}">Enroll student</button>${reviewButton}`
+          : `<span class="chip">${course.students} students</span>${reviewButton}`;
+      return `<article class="subject-card">
+        <div class="subject-card-banner"><span>${esc(subjectInitials(course.name))}</span><small>${esc(course.year_level || "Other")}</small></div>
+        <div class="subject-card-content"><h3>${esc(course.name)}</h3>
+          <p><strong>Section</strong> ${esc(course.section)}</p>
+          <p><strong>Instructor</strong> ${esc(course.instructor || "Unassigned")}</p>
+          <p class="subject-schedule">${esc(course.schedule || "Schedule not set")}${course.room ? ` · ${esc(course.room)}` : ""}</p>
+          ${!isStudent && isAdministrator ? `<p class="subject-student-count">${course.students} students enrolled</p>` : ""}
+        </div><div class="subject-card-footer">${action}</div>
+      </article>`;
+    };
+
+    if (groupBy === "none") {
+      results.innerHTML = `<div class="subject-grid">${filtered.map(cardMarkup).join("")}</div>`;
+    } else {
+      const grouped = new Map();
+      filtered.forEach(course => {
+        const group = groupBy === "year" ? course.year_level || "Other" : course.section || "Section not set";
+        if (!grouped.has(group)) grouped.set(group, []);
+        grouped.get(group).push(course);
+      });
+      const groupNames = [...grouped.keys()].sort((left, right) => {
+        const result = groupBy === "year"
+          ? yearIndex(left) - yearIndex(right)
+          : collator.compare(left, right);
+        return result;
+      });
+      results.innerHTML = groupNames.map(group => `<section class="subject-category">
+        <div class="subject-category-heading"><h3>${esc(group === "Other" ? "Other or not specified" : group)}</h3><span>${grouped.get(group).length} subjects</span></div>
+        <div class="subject-grid">${grouped.get(group).map(cardMarkup).join("")}</div>
+      </section>`).join("");
+    }
+
+    results.querySelectorAll("[data-join]").forEach(button => {
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await api(`/api/classes/${button.dataset.join}/join`, { method: "POST", body: "{}" });
+          toast("Enrollment request sent for instructor approval");
+          renderClasses(main);
+        } catch (error) {
+          toast(error.message);
+          button.disabled = false;
+        }
+      };
+    });
+    results.querySelectorAll("[data-enroll]").forEach(button => {
+      button.onclick = async () => {
+        const enteredStudentId = prompt("Enter the student's Student ID");
+        if (enteredStudentId === null) return;
+        const studentId = enteredStudentId.trim();
+        if (!studentId) {
+          toast("Student ID is required");
+          return;
+        }
+        if (studentId.length > 30) {
+          toast("Student ID must be 30 characters or fewer");
+          return;
+        }
+        try {
+          await api(`/api/classes/${button.dataset.enroll}/enroll`, {
+            method: "POST", body: JSON.stringify({ student_id: studentId }),
+          });
+          toast("Student enrolled");
+          renderClasses(main);
+        } catch (error) {
+          toast(error.message);
+        }
+      };
+    });
+    results.querySelectorAll("[data-enrollment-requests]").forEach(button => {
+      button.onclick = async () => {
+        const dialog = document.querySelector("#enrollmentRequestsDialog");
+        const list = document.querySelector("#enrollmentRequestsList");
+        const course = classes.find(item => String(item.id) === button.dataset.enrollmentRequests);
+        document.querySelector("#enrollmentRequestsTitle").textContent =
+          `Pending requests: ${course.name} (${course.section})`;
+        list.innerHTML = '<p class="muted">Loading requests...</p>';
+        dialog.showModal();
+        try {
+          const requests = await api(`/api/classes/${course.id}/enrollment-requests`, { method: "GET" });
+          list.innerHTML = requests.length
+            ? requests.map(request => `<div class="enrollment-request-row">
+                <div><strong>${esc(request.name)}</strong><small>Student ID: ${esc(request.student_id || "Not assigned")}</small></div>
+                <div class="enrollment-request-actions">
+                  <button class="primary" data-request-decision="approve" data-class="${course.id}" data-enrollment="${request.id}">Approve</button>
+                  <button class="danger" data-request-decision="reject" data-class="${course.id}" data-enrollment="${request.id}">Reject</button>
+                </div>
+              </div>`).join("")
+            : '<p class="muted">There are no pending requests for this class.</p>';
+        } catch (error) {
+          dialog.close();
+          toast(error.message);
+        }
+      };
+    });
+  }
+
+  [search, yearFilter, sectionFilter, groupSelect, sortSelect].forEach(control => {
+    control.addEventListener(control === search ? "input" : "change", renderCards);
+  });
+  renderCards();
+}
+
 async function renderClasses(main) {
-  if(currentUser.role==="Student"){
-    const classes=await api("/api/classes/catalog",{method:"GET"});
-    main.innerHTML=`<section class="panel"><div class="panel-head"><h2>Find a class</h2></div>
-      <p class="muted">Enroll in available subject courses. Your instructor and class schedule will appear on your dashboard.</p>
-      ${classes.length?classes.map(c=>`<div class="class-row"><div class="class-icon">${esc(c.code.slice(0,3))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.schedule||"Schedule not set")} · ${esc(c.instructor)}</small></div>${c.enrolled?'<span class="chip green">Enrolled</span>':`<button class="primary" data-join="${c.id}">Enroll</button>`}</div>`).join(""):'<p class="muted">No classes are open for enrollment yet. Check back after an instructor creates a class.</p>'}</section>`;
-    document.querySelectorAll("[data-join]").forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api(`/api/classes/${b.dataset.join}/join`,{method:"POST",body:"{}"});toast("You are enrolled");renderClasses(main);}catch(e){toast(e.message);b.disabled=false;}});
+  if (currentUser.role === "Student") {
+    const classes = await api("/api/classes/catalog", { method: "GET" });
+    main.innerHTML = `<section class="panel"><div class="panel-head"><h2>Find a class</h2></div>
+      <p class="muted">Browse subjects and request enrollment. Your instructor must approve your request before you are added to the class.</p>
+      ${subjectBrowserMarkup(classes)}</section>`;
+    bindSubjectBrowser(main, classes, {
+      isStudent: true, isAdministrator: false,
+      emptyMessage: "No classes are open for enrollment yet. Check back after an instructor creates one.",
+    });
     return;
   }
-  const classes = await api("/api/classes",{method:"GET"});
-  const users = currentUser.role==="Administrator" ? await api("/api/users?role=Instructor",{method:"GET"}) : [];
-  main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${currentUser.role==="Administrator"?"Class management":"My subject classes"}</h2><button id="addClass" class="primary">Create class</button></div>
-    ${classes.length ? classes.map(c=>`<div class="class-row"><div class="class-icon">${esc(c.code.slice(0,3))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.schedule||"No schedule")} · ${c.students} students · ${esc(c.instructor||"Unassigned")}</small></div>${currentUser.role==="Administrator"?`<button class="secondary" data-enroll="${c.id}">Enroll student</button>`:""}</div>`).join(""):"<p class=\"muted\">No classes available.</p>"}</section>
-    <dialog id="classDialog"><form id="classForm"><h2>Create subject class</h2><label>Course code<input name="code" required></label><label>Subject/course name<input name="name" required></label><label>Section<input name="section" required></label><label>Room<input name="room"></label><label>Schedule<input name="schedule" placeholder="e.g. Mon & Wed · 10:00 AM"></label>${currentUser.role==="Administrator"?`<label>Instructor<select name="instructor_id"><option value="">Unassigned</option>${users.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select></label>`:""}<div class="form-actions"><button type="button" id="cancelClass" class="secondary">Cancel</button><button class="primary">Create class</button></div></form></dialog>`;
-  const dialog = document.querySelector("#classDialog");
-  if (dialog) {
-    document.querySelector("#addClass").onclick=()=>dialog.showModal();
-    document.querySelector("#cancelClass").onclick=()=>dialog.close();
-    document.querySelector("#classForm").onsubmit=async event=>{event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));try{await api("/api/classes",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Class created");renderClasses(main);}catch(e){toast(e.message);}};
-  }
-  document.querySelectorAll("[data-enroll]").forEach(b=>b.onclick=async()=>{const id=prompt("Enter the student user ID");if(!id)return;try{await api(`/api/classes/${b.dataset.enroll}/enroll`,{method:"POST",body:JSON.stringify({student_id:Number(id)})});toast("Student enrolled");renderClasses(main);}catch(e){toast(e.message);}});
+
+  const classes = await api("/api/classes", { method: "GET" });
+  const isAdministrator = currentUser.role === "Administrator";
+  const users = isAdministrator ? await api("/api/users?role=Instructor", { method: "GET" }) : [];
+  const yearOptions = YEAR_LEVELS.map(year => `<option value="${esc(year)}">${esc(year === "Other" ? "Other or not specified" : year)}</option>`).join("");
+  main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${isAdministrator ? "Class management" : "My subject classes"}</h2><button id="addClass" class="primary">Create class</button></div>
+    ${subjectBrowserMarkup(classes)}
+    <dialog id="classDialog"><form id="classForm"><h2>Create subject class</h2>
+      <label>Course code<input name="code" maxlength="40" required></label>
+      <label>Subject/course name<input name="name" maxlength="120" required></label>
+      <label>Section<input name="section" maxlength="40" required></label>
+      <label>Year level<select name="year_level" required><option value="">Select year level</option>${yearOptions}</select></label>
+      <label>Room<input name="room" maxlength="60"></label>
+      <label>Schedule<input name="schedule" maxlength="120" placeholder="e.g. Mon & Wed · 10:00 AM"></label>
+      ${isAdministrator ? `<label>Instructor<select name="instructor_id"><option value="">Unassigned</option>${users.map(user => `<option value="${user.id}">${esc(user.name)}</option>`).join("")}</select></label>` : ""}
+      <div class="form-actions"><button type="button" id="cancelClass" class="secondary">Cancel</button><button class="primary">Create class</button></div>
+    </form></dialog>
+    <dialog id="enrollmentRequestsDialog" aria-labelledby="enrollmentRequestsTitle">
+      <div class="panel-head"><h2 id="enrollmentRequestsTitle">Pending enrollment requests</h2><button id="closeEnrollmentRequests" class="secondary" type="button">Close</button></div>
+      <div id="enrollmentRequestsList"></div>
+    </dialog></section>`;
+
+  document.querySelector("#addClass").onclick = () => document.querySelector("#classDialog").showModal();
+  document.querySelector("#cancelClass").onclick = () => document.querySelector("#classDialog").close();
+  document.querySelector("#closeEnrollmentRequests").onclick = () => document.querySelector("#enrollmentRequestsDialog").close();
+  document.querySelector("#classForm").onsubmit = async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await api("/api/classes", { method: "POST", body: JSON.stringify(data) });
+      document.querySelector("#classDialog").close();
+      toast("Class created");
+      renderClasses(main);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  document.querySelector("#enrollmentRequestsList").onclick = async event => {
+    const button = event.target.closest("[data-request-decision]");
+    if (!button) return;
+    button.disabled = true;
+    const decision = button.dataset.requestDecision;
+    try {
+      await api(`/api/classes/${button.dataset.class}/enrollment-requests/${button.dataset.enrollment}`, {
+        method: "PUT", body: JSON.stringify({ decision }),
+      });
+      document.querySelector("#enrollmentRequestsDialog").close();
+      toast(decision === "approve" ? "Enrollment request approved" : "Enrollment request rejected");
+      renderClasses(main);
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  };
+  bindSubjectBrowser(main, classes, {
+    isStudent: false, isAdministrator,
+    emptyMessage: "No classes have been created.",
+  });
 }
 
 async function renderAdminMonitoring(main) {

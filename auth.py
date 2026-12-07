@@ -1,9 +1,19 @@
 from functools import wraps
+import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
 from models import db, User, AuditLog
 
 auth_bp = Blueprint("auth", __name__)
+EMAIL_PATTERN = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+)
+
+
+def is_valid_email(email):
+    return bool(email and len(email) <= 120 and EMAIL_PATTERN.fullmatch(email))
 
 
 def roles_required(*roles):
@@ -46,7 +56,7 @@ def signup():
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     username = str(data.get("username", "")).strip()
-    email = str(data.get("email", "")).strip().lower() or None
+    email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
     role = str(data.get("role", "")).strip()
     student_id = str(data.get("student_id", "")).strip() or None
@@ -63,12 +73,12 @@ def signup():
         return jsonify(error="Student ID is required for student accounts"), 400
     if student_id and len(student_id) > 30:
         return jsonify(error="Student ID must be 30 characters or fewer"), 400
-    if email and (len(email) > 120 or "@" not in email):
-        return jsonify(error="Enter a valid email address"), 400
+    if not is_valid_email(email):
+        return jsonify(error="Enter a valid email address, such as name@example.com"), 400
 
     if User.query.filter_by(username=username).first():
         return jsonify(error="That username is already registered"), 409
-    if email and User.query.filter_by(email=email).first():
+    if User.query.filter_by(email=email).first():
         return jsonify(error="That email is already registered"), 409
     if student_id and User.query.filter_by(student_id=student_id).first():
         return jsonify(error="That student ID is already registered"), 409

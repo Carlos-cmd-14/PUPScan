@@ -41,6 +41,7 @@ def init_demo():
                 code="IT 203",
                 name="Web Development",
                 section="BSIT 3-1",
+                year_level="3rd Year",
                 room="Room 204",
                 schedule="Mon & Wed · 10:00 AM",
                 instructor_id=instructor.id,

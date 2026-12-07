@@ -4,6 +4,7 @@ import os
 import secrets
 import hashlib
 import math
+import re
 from datetime import datetime, timezone, timedelta, date
 
 from flask import Flask, render_template, jsonify, request, Response, send_from_directory
@@ -12,7 +13,7 @@ from flask_socketio import SocketIO, join_room, leave_room, emit
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
-from sqlalchemy import or_
+from sqlalchemy import inspect, or_, text
 import qrcode
 import base64
 
@@ -21,7 +22,9 @@ from models import (
     AttendanceLocationCheck, AttendanceCorrection, PulseSession, PulseEvent, Feedback,
     Notification, AuditLog, AuditLogScope
 )
-from auth import auth_bp, roles_required
+from auth import auth_bp, is_valid_email, roles_required
+
+YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
 
 
 def utcnow():
@@ -34,6 +37,45 @@ def utc_isoformat(value):
     else:
         value = value.astimezone(timezone.utc)
     return value.isoformat()
+
+
+def infer_year_level(section):
+    match = re.search(r"\b([1-5])\s*-\s*\d+\b", section or "")
+    if not match:
+        match = re.search(r"\b([1-5])(?:st|nd|rd|th)?\s+year\b", section or "", re.I)
+    if not match:
+        return "Other"
+    return YEAR_LEVELS[int(match.group(1)) - 1]
+
+
+def class_year_level(class_):
+    return class_.year_level or infer_year_level(class_.section)
+
+
+def ensure_class_year_level_column():
+    if not inspect(db.engine).has_table("class"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("class")}
+    if "year_level" in columns:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("class")
+    with db.engine.begin() as connection:
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD COLUMN year_level VARCHAR(20)"
+        ))
+
+
+def ensure_enrollment_status_column():
+    if not inspect(db.engine).has_table("enrollment"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("enrollment")}
+    if "status" in columns:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("enrollment")
+    with db.engine.begin() as connection:
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'"
+        ))
 
 
 def record_audit(actor_id, action, details=None, *, class_id=None, session_id=None,
@@ -171,6 +213,7 @@ def create_app():
             ).order_by(AttendanceRecord.recorded_at.desc()).limit(10).all() if ids else []
             return jsonify(
                 classes=[{"id": c.id, "code": c.code, "name": c.name, "section": c.section,
+                          "year_level": class_year_level(c),
                           "schedule": c.schedule or "Schedule not set",
                           "students": Enrollment.query.filter_by(class_id=c.id, active=True).count()}
                          for c in classes],
@@ -188,7 +231,8 @@ def create_app():
             percentage=round((present + late) / total * 100, 1) if total else 0,
             present=present, late=late, absent=absent,
             classes=[{"id": e.class_.id, "code": e.class_.code, "name": e.class_.name,
-                      "section": e.class_.section, "schedule": e.class_.schedule or "Schedule not set",
+                      "section": e.class_.section, "year_level": class_year_level(e.class_),
+                      "schedule": e.class_.schedule or "Schedule not set",
                       "instructor": e.class_.instructor.name if e.class_.instructor else "Unassigned"}
                      for e in enrolled],
             records=[{"class": r.session.class_.name, "status": r.status, "time": utc_isoformat(r.recorded_at)}
@@ -295,13 +339,16 @@ def create_app():
         if role not in ("Student", "Instructor"):
             return jsonify(error="Role must be Student or Instructor"), 400
         username = str(d.get("username", "")).strip()
+        email = str(d.get("email", "")).strip().lower()
         password = str(d.get("password", ""))
         if len(username) < 3 or len(password) < 8:
             return jsonify(error="Username is required and password must be at least 8 characters"), 400
-        if User.query.filter((User.username == username) | (User.email == d.get("email"))).first():
+        if not is_valid_email(email):
+            return jsonify(error="Enter a valid email address, such as name@example.com"), 400
+        if User.query.filter((User.username == username) | (User.email == email)).first():
             return jsonify(error="Username or email already exists"), 409
         u = User(username=username, role=role, name=str(d.get("name", "")).strip(),
-                 email=str(d.get("email", "")).strip() or None,
+                 email=email,
                  student_id=str(d.get("student_id", "")).strip() or None)
         u.set_password(password)
         db.session.add(u)
@@ -318,7 +365,15 @@ def create_app():
         if not u:
             return jsonify(error="User not found"), 404
         d = request.get_json(silent=True) or {}
-        for field in ("name", "email", "student_id"):
+        if "email" in d:
+            email = str(d["email"]).strip().lower()
+            if not is_valid_email(email):
+                return jsonify(error="Enter a valid email address, such as name@example.com"), 400
+            duplicate = User.query.filter(User.email == email, User.id != u.id).first()
+            if duplicate:
+                return jsonify(error="That email is already in use"), 409
+            u.email = email
+        for field in ("name", "student_id"):
             if field in d:
                 setattr(u, field, str(d[field]).strip() or None)
         if "active" in d:
@@ -352,14 +407,17 @@ def create_app():
             code = str(d.get("code", "")).strip()
             name = str(d.get("name", "")).strip()
             section = str(d.get("section", "")).strip()
+            year_level = str(d.get("year_level", "")).strip()
             if not code or not name or not section:
                 return jsonify(error="Course code, subject name, and section are required"), 400
+            if year_level not in YEAR_LEVELS:
+                return jsonify(error="Select a valid year level"), 400
             instructor_id = current_user.id if current_user.role == "Instructor" else d.get("instructor_id") or None
             if instructor_id:
                 instructor = db.session.get(User, instructor_id)
                 if not instructor or instructor.role != "Instructor" or not instructor.active:
                     return jsonify(error="Select an active instructor account"), 400
-            c = Class(code=code, name=name, section=section,
+            c = Class(code=code, name=name, section=section, year_level=year_level,
                       room=str(d.get("room", "")).strip(), schedule=str(d.get("schedule", "")).strip(),
                       instructor_id=instructor_id)
             db.session.add(c)
@@ -374,10 +432,14 @@ def create_app():
         else:
             rows = [e.class_ for e in Enrollment.query.filter_by(user_id=current_user.id, active=True).all()]
         return jsonify([{"id": c.id, "code": c.code, "name": c.name, "section": c.section,
+                         "year_level": class_year_level(c),
                          "room": c.room, "schedule": c.schedule,
                          "instructor_id": c.instructor_id,
                          "instructor": c.instructor.name if c.instructor else None,
-                         "students": Enrollment.query.filter_by(class_id=c.id, active=True).count()}
+                         "students": Enrollment.query.filter_by(class_id=c.id, active=True).count(),
+                         "pending_requests": Enrollment.query.filter_by(
+                             class_id=c.id, status="pending"
+                         ).count() if current_user.role != "Student" else 0}
                         for c in rows])
 
     @app.get("/api/classes/catalog")
@@ -388,34 +450,48 @@ def create_app():
                 user_id=current_user.id
             ).all()
         }
-        rows = Class.query.filter(
-            Class.instructor_id.is_not(None)
+        rows = Class.query.join(User, Class.instructor_id == User.id).filter(
+            User.role == "Instructor", User.active.is_(True)
         ).order_by(Class.name, Class.section).all()
         return jsonify([{
             "id": c.id, "code": c.code, "name": c.name, "section": c.section,
+            "year_level": class_year_level(c),
             "room": c.room, "schedule": c.schedule,
             "instructor": c.instructor.name if c.instructor else "Unassigned",
-            "enrolled": bool(enrollments.get(c.id) and enrollments[c.id].active)
+            "enrolled": bool(enrollments.get(c.id) and enrollments[c.id].active),
+            "enrollment_status": (
+                enrollments[c.id].status
+                if enrollments.get(c.id) and enrollments[c.id].status in ("pending", "rejected")
+                else "approved" if enrollments.get(c.id) and enrollments[c.id].active
+                else "none"
+            )
         } for c in rows])
 
     @app.post("/api/classes/<int:class_id>/join")
     @roles_required("Student")
     def join_class(class_id):
         c = db.session.get(Class, class_id)
-        if not c or not c.instructor_id:
+        if not current_user.active:
+            return jsonify(error="Your account is inactive and cannot enroll"), 403
+        if not c or not c.instructor or c.instructor.role != "Instructor" or not c.instructor.active:
             return jsonify(error="This class is not currently open for enrollment"), 404
         enrollment = Enrollment.query.filter_by(class_id=c.id, user_id=current_user.id).first()
-        if enrollment and enrollment.active:
+        if enrollment and (enrollment.active or enrollment.status == "pending"):
+            if enrollment.status == "pending":
+                return jsonify(error="Your enrollment request is awaiting instructor approval"), 409
             return jsonify(error="You are already enrolled in this class"), 409
         if enrollment:
-            enrollment.active = True
+            enrollment.active = False
+            enrollment.status = "pending"
         else:
-            db.session.add(Enrollment(class_id=c.id, user_id=current_user.id))
-        record_audit(current_user.id, "student_enrolled",
-                     f"{current_user.username} joined {c.code} {c.section}",
+            db.session.add(Enrollment(
+                class_id=c.id, user_id=current_user.id, active=False, status="pending",
+            ))
+        record_audit(current_user.id, "enrollment_requested",
+                     f"{current_user.username} requested {c.code} {c.section}",
                      class_id=c.id, subject_user_id=current_user.id)
         db.session.commit()
-        return jsonify(ok=True)
+        return jsonify(ok=True, status="pending"), 202
 
     @app.put("/api/classes/<int:class_id>")
     @roles_required("Administrator", "Instructor")
@@ -426,6 +502,11 @@ def create_app():
         if current_user.role == "Instructor" and c.instructor_id != current_user.id:
             return jsonify(error="You can only edit classes assigned to you"), 403
         d = request.get_json(silent=True) or {}
+        if "year_level" in d:
+            year_level = str(d["year_level"] or "").strip()
+            if year_level not in YEAR_LEVELS:
+                return jsonify(error="Select a valid year level"), 400
+            c.year_level = year_level
         fields = ("code", "name", "section", "room", "schedule")
         if current_user.role == "Administrator":
             fields += ("instructor_id",)
@@ -442,20 +523,70 @@ def create_app():
     @roles_required("Administrator")
     def enroll_student(class_id):
         d = request.get_json(silent=True) or {}
+        student_id = str(d.get("student_id", "")).strip()
+        if not student_id or len(student_id) > 30:
+            return jsonify(error="Student ID is required and must be 30 characters or fewer"), 400
         c = db.session.get(Class, class_id)
-        u = db.session.get(User, d.get("student_id"))
-        if not c or not u or u.role != "Student":
-            return jsonify(error="Valid class and student are required"), 400
+        if not c or not c.instructor or c.instructor.role != "Instructor" or not c.instructor.active:
+            return jsonify(error="This class is not currently open for enrollment"), 404
+        u = User.query.filter_by(student_id=student_id, role="Student").first()
+        if not u or not u.active:
+            return jsonify(error="No active student was found with that Student ID"), 404
         existing = Enrollment.query.filter_by(class_id=class_id, user_id=u.id).first()
         if existing:
+            if existing.active and existing.status == "approved":
+                return jsonify(error="This student is already enrolled in the class"), 409
             existing.active = True
+            existing.status = "approved"
         else:
-            db.session.add(Enrollment(class_id=class_id, user_id=u.id))
+            db.session.add(Enrollment(
+                class_id=class_id, user_id=u.id, active=True, status="approved",
+            ))
         record_audit(current_user.id, "student_enrolled",
                      f"{u.username} enrolled in {c.code} {c.section}",
                      class_id=c.id, subject_user_id=u.id)
         db.session.commit()
         return jsonify(ok=True)
+
+    @app.get("/api/classes/<int:class_id>/enrollment-requests")
+    @roles_required("Administrator", "Instructor")
+    def enrollment_requests(class_id):
+        c = db.session.get(Class, class_id)
+        if not c:
+            return jsonify(error="Class not found"), 404
+        if current_user.role == "Instructor" and c.instructor_id != current_user.id:
+            return jsonify(error="You can only review requests for your assigned classes"), 403
+        rows = Enrollment.query.filter_by(class_id=c.id, status="pending").join(User).order_by(User.name).all()
+        return jsonify([{
+            "id": enrollment.id,
+            "name": enrollment.user.name,
+            "student_id": enrollment.user.student_id,
+            "username": enrollment.user.username,
+        } for enrollment in rows])
+
+    @app.put("/api/classes/<int:class_id>/enrollment-requests/<int:enrollment_id>")
+    @roles_required("Administrator", "Instructor")
+    def review_enrollment_request(class_id, enrollment_id):
+        c = db.session.get(Class, class_id)
+        if not c:
+            return jsonify(error="Class not found"), 404
+        if current_user.role == "Instructor" and c.instructor_id != current_user.id:
+            return jsonify(error="You can only review requests for your assigned classes"), 403
+        enrollment = db.session.get(Enrollment, enrollment_id)
+        if not enrollment or enrollment.class_id != c.id:
+            return jsonify(error="Enrollment request not found"), 404
+        if enrollment.status != "pending":
+            return jsonify(error="This request has already been reviewed"), 409
+        decision = (request.get_json(silent=True) or {}).get("decision")
+        if decision not in ("approve", "reject"):
+            return jsonify(error="Choose approve or reject"), 400
+        enrollment.status = "approved" if decision == "approve" else "rejected"
+        enrollment.active = decision == "approve"
+        action = "enrollment_approved" if decision == "approve" else "enrollment_rejected"
+        record_audit(current_user.id, action, enrollment.user.username,
+                     class_id=c.id, subject_user_id=enrollment.user_id)
+        db.session.commit()
+        return jsonify(ok=True, status=enrollment.status)
 
     @app.get("/api/classes/<int:class_id>/students")
     @login_required
@@ -844,6 +975,8 @@ def create_app():
 
     with app.app_context():
         db.create_all()
+        ensure_class_year_level_column()
+        ensure_enrollment_status_column()
     return app
 
 
