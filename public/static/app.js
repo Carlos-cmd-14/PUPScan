@@ -1066,14 +1066,37 @@ async function renderLiveMonitor(main, sessionId, qrData) {
 }
 
 function getAttendanceLocation() {
-  if (!navigator.geolocation) return Promise.resolve(null);
+  if (!window.isSecureContext) {
+    return Promise.resolve({
+      position: null,
+      error: "Location access requires HTTPS or localhost.",
+    });
+  }
+  if (!navigator.geolocation) {
+    return Promise.resolve({
+      position: null,
+      error: "This browser does not support location access.",
+    });
+  }
   return new Promise(resolve => navigator.geolocation.getCurrentPosition(
     position => resolve({
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      accuracy: position.coords.accuracy,
+      position: {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      },
+      error: null,
     }),
-    () => resolve(null),
+    error => resolve({
+      position: null,
+      error: error.code === 1
+        ? "Location permission is blocked. Allow location for this site in your browser and device settings."
+        : error.code === 2
+          ? "Your device could not determine its location. Turn on device location and try again."
+          : error.code === 3
+            ? "The location request timed out. Check device location and try again."
+            : "Location could not be read. Check your browser and device location settings.",
+    }),
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   ));
 }
@@ -1101,7 +1124,9 @@ function renderScanner(main) {
       </section>
       <aside class="scanner-info">
         <section class="panel"><h2>Location check</h2>
-          <p>Your browser will ask for location after the QR is read. PUPScan saves the distance and accuracy—not your raw coordinates.</p>
+          <p>Check location access here, or allow the prompt after scanning. PUPScan saves distance and accuracy, not your raw coordinates.</p>
+          <button id="checkLocationAccess" class="secondary" type="button">Check location access</button>
+          <p id="locationAccessMessage" class="muted" role="status">Location access has not been checked.</p>
           <div class="scanner-info-note"><strong>Good to know</strong><span>If location is unavailable or inconclusive, your attendance goes to your instructor for review.</span></div>
         </section>
         <section class="panel pulse-info"><h2>Optional light sync</h2>
@@ -1111,6 +1136,15 @@ function renderScanner(main) {
     </div>
   </div>`;
   let scanInProgress=false;
+  document.querySelector("#checkLocationAccess").onclick=async event=>{
+    const button=event.currentTarget;
+    const status=document.querySelector("#locationAccessMessage");
+    button.disabled=true;
+    status.textContent="Requesting location permission…";
+    const result=await getAttendanceLocation();
+    status.textContent=result.error||"Location access is working. Your coordinates are not saved.";
+    button.disabled=false;
+  };
   document.querySelector("#startScanner").onclick=async event=>{
     const button=event.currentTarget;
     const message=document.querySelector("#scanMessage");
@@ -1136,11 +1170,12 @@ function renderScanner(main) {
           const token=url.searchParams.get("token");
           if(!token) throw new Error("Invalid PUPScan QR code");
           message.textContent="Requesting location to validate this scan…";
-          const position=await getAttendanceLocation();
+          const {position,error:locationError}=await getAttendanceLocation();
           const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token,location:position})});
-          message.textContent=result.status==="Pending review"
+          const resultMessage=result.status==="Pending review"
             ? `Attendance submitted for instructor review (location ${result.location_result}).`
             : `Attendance recorded: ${result.status} (location verified).`;
+          message.textContent=locationError?`${resultMessage} ${locationError}`:resultMessage;
           await scanner.stop();
           await scanner.clear();
           scanner=null;
