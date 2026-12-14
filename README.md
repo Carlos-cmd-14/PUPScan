@@ -40,6 +40,12 @@ deploying. The QR attendance workflow and API live monitor work there, but
 light-pulse synchronization uses Flask-SocketIO and is not supported by this
 serverless setup.
 
+This prototype handles names, account details, attendance records, and
+location-derived checks. Before collecting research data, explain what is
+collected to participants, obtain the required consent/approvals, restrict
+access to the database, and avoid using real student data unless your study
+has authorization.
+
 ## Run PUPScan
 
 1. Install Python 3.11 or newer. Make sure the Python Launcher is installed.
