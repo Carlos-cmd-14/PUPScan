@@ -96,6 +96,23 @@ def record_audit(actor_id, action, details=None, *, class_id=None, session_id=No
     return event
 
 
+def create_session_qr(session):
+    raw = secrets.token_urlsafe(24)
+    token_hash = hashlib.sha256(raw.encode()).hexdigest()
+    QRToken.query.filter_by(session_id=session.id, active=True).update({"active": False})
+    db.session.add(QRToken(
+        session_id=session.id,
+        token_hash=token_hash,
+        expires_at=datetime.max,
+        active=True,
+    ))
+    image = qrcode.make(request.url_root.rstrip("/") + "/scan.html?token=" + raw)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    data_uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    return {"token": raw, "qr": data_uri, "expires_at": None}
+
+
 def apply_location_review(record, decision, actor_id):
     old_status = record.status
     if decision == "allow":
@@ -1043,20 +1060,25 @@ def create_app():
         s.status = "active"
         s.start_time = utcnow()
         s.end_time = None
-        raw = secrets.token_urlsafe(24)
-        token_hash = hashlib.sha256(raw.encode()).hexdigest()
-        QRToken.query.filter_by(session_id=s.id, active=True).update({"active": False})
-        qr = QRToken(session_id=s.id, token_hash=token_hash,
-                     expires_at=datetime.max, active=True)
-        db.session.add(qr)
         record_audit(current_user.id, "session_started", f"Session {s.id}",
                      class_id=s.class_id, session_id=s.id)
+        qr_data = create_session_qr(s)
         db.session.commit()
-        img = qrcode.make(request.url_root.rstrip("/") + "/scan.html?token=" + raw)
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-        return jsonify(token=raw, qr=data_uri, expires_at=None)
+        return jsonify(qr_data)
+
+    @app.post("/api/sessions/<int:session_id>/qr")
+    @roles_required("Instructor")
+    def refresh_session_qr(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        if s.status != "active":
+            return jsonify(error="QR codes are available only for active sessions"), 409
+        qr_data = create_session_qr(s)
+        record_audit(current_user.id, "session_qr_refreshed", f"QR code refreshed for session {s.id}",
+                     class_id=s.class_id, session_id=s.id)
+        db.session.commit()
+        return jsonify(qr_data)
 
     @app.post("/api/sessions/<int:session_id>/end")
     @roles_required("Instructor")

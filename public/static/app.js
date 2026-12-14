@@ -951,12 +951,19 @@ async function renderSessions(main, liveOnly=false) {
 async function renderLiveMonitor(main, sessionId, qrData) {
   let sessions=await api("/api/sessions",{method:"GET"});
   let s=sessions.find(x=>x.id===sessionId);
+  let qrError="";
   if(!qrData&&s.status==="active"){
-    try{const data=await api(`/api/sessions/${sessionId}/start`,{method:"POST",body:"{}"});if(data.qr)qrData=data.qr;}catch(e){}
+    try {
+      const data=await api(`/api/sessions/${sessionId}/qr`,{method:"POST",body:"{}"});
+      qrData=data.qr;
+    } catch(error) {
+      qrError=error.message;
+    }
   }
   const selectedRecordIds = new Set();
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
-    ${qrData?`<img class="session-qr" src="${qrData}" alt="Session QR code">`:"<p class=\"muted\">QR is available while the session is active.</p>"}
+    <div id="sessionQrContainer">${qrData?`<img class="session-qr" src="${qrData}" alt="Session QR code">`:`<p class="muted">${esc(qrError||"QR code is available only while the session is active.")}</p>`}</div>
+    ${s.status==="active"&&!qrData?'<button id="retrySessionQr" class="secondary" type="button">Retry QR code</button>':""}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
     <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
       <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
@@ -964,6 +971,22 @@ async function renderLiveMonitor(main, sessionId, qrData) {
     <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only; this does not mark attendance. Avoid using if you are sensitive to flashing lights.</p>
       <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="2" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="400" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
       <div class="session-actions"><button id="startPulse" class="primary">Start synchronization</button><button id="stopPulse" class="secondary">Stop</button></div><p id="pulseStatus" class="muted">Disconnected</p></section>`;
+  const retryQrButton=document.querySelector("#retrySessionQr");
+  if(retryQrButton)retryQrButton.onclick=async()=>{
+    retryQrButton.disabled=true;
+    try {
+      const data=await api(`/api/sessions/${sessionId}/qr`,{method:"POST",body:"{}"});
+      const image=document.createElement("img");
+      image.className="session-qr";
+      image.alt="Session QR code";
+      image.src=data.qr;
+      document.querySelector("#sessionQrContainer").replaceChildren(image);
+      retryQrButton.remove();
+    } catch(error) {
+      retryQrButton.disabled=false;
+      toast(error.message);
+    }
+  };
   document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session?")){await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast("Session ended", "success");navigate("Attendance Sessions");}};
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");

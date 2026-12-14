@@ -1,3 +1,4 @@
+import hashlib
 import os
 import unittest
 from datetime import date
@@ -65,6 +66,34 @@ class SessionLifecycleTests(unittest.TestCase):
         ended_session = self.client.get("/api/sessions").json[0]
         self.assertEqual(ended_session["status"], "ended")
         self.assertIsNotNone(ended_session["end_time"])
+
+    def test_active_session_can_generate_a_new_qr_for_reopened_monitor(self):
+        create_response = self.client.post("/api/sessions", json={
+            "class_id": self.class_id,
+            "title": "Prototype attendance",
+            "session_date": date.today().isoformat(),
+            "late_threshold_minutes": 15,
+        })
+        session_id = create_response.json["id"]
+        start_response = self.client.post(f"/api/sessions/{session_id}/start", json={})
+        old_token_hash = hashlib.sha256(start_response.json["token"].encode()).hexdigest()
+
+        refresh_response = self.client.post(f"/api/sessions/{session_id}/qr", json={})
+
+        self.assertEqual(refresh_response.status_code, 200)
+        self.assertTrue(refresh_response.json["qr"].startswith("data:image/png;base64,"))
+        with app.app_context():
+            active_tokens = QRToken.query.filter_by(session_id=session_id, active=True).all()
+            old_token = QRToken.query.filter_by(
+                session_id=session_id,
+                token_hash=old_token_hash,
+            ).one()
+            self.assertEqual(len(active_tokens), 1)
+            self.assertFalse(old_token.active)
+            self.assertEqual(
+                db.session.get(AttendanceSession, session_id).status,
+                "active",
+            )
 
 
 if __name__ == "__main__":
