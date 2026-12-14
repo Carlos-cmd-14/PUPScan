@@ -4,6 +4,33 @@ PUPScan is a local attendance prototype. It runs on a Windows computer and can
 be opened in a browser on that computer or on a phone connected to the same
 Wi-Fi network.
 
+## Deploy to Render (recommended for light-pulse sync)
+
+Render runs the Flask-SocketIO server as a long-lived service. The included
+`render.yaml` selects Singapore, uses one threaded Gunicorn worker for
+Socket.IO, and generates a session secret. Use a managed PostgreSQL database
+because the service's local filesystem is temporary.
+
+1. Create a PostgreSQL database with a provider such as Neon. Choose the
+   Singapore region (`aws-ap-southeast-1`) and copy its pooled connection
+   string. Keep this value private.
+2. Push this repository to GitHub, then create a **Blueprint** in Render from
+   that repository. Render reads `render.yaml` and prompts for `DATABASE_URL`;
+   provide the database connection string. The Blueprint generates
+   `PUPSCAN_SECRET_KEY` and enables secure cookies.
+3. Deploy the Blueprint. The app creates its tables when it starts; do not run
+   `init_db.py` against the public database because it creates demo accounts
+   with published default passwords.
+4. Create an Instructor account, create a class, and create Student accounts.
+   Test sign-in, QR attendance, live pulse synchronization, and refreshes on
+   phones using the HTTPS Render URL. Confirm records remain after refresh.
+
+The free Render service can sleep after 15 minutes without inbound traffic;
+waking it takes about a minute. Open the site and warm it before the survey.
+Free services are intended for prototypes, not production data. The rate
+limiter also uses in-memory storage, so this is not a production-hardened
+service.
+
 ## Vercel alternative (QR workflow only)
 
 The Flask app can also run on Vercel with a managed PostgreSQL database in
