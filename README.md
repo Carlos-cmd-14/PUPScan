@@ -4,6 +4,15 @@ PUPScan is a local attendance prototype. It runs on a Windows computer and can
 be opened in a browser on that computer or on a phone connected to the same
 Wi-Fi network.
 
+## Vercel alternative (QR workflow only)
+
+The Flask app can also run on Vercel with a managed PostgreSQL database in
+Singapore (`aws-ap-southeast-1`); its function is pinned to Singapore (`sin1`)
+in `vercel.json`. Set `DATABASE_URL` and `PUPSCAN_SECRET_KEY` in Vercel before
+deploying. The QR attendance workflow and API live monitor work there, but
+light-pulse synchronization uses Flask-SocketIO and is not supported by this
+serverless setup.
+
 ## Run PUPScan
 
 1. Install Python 3.11 or newer. Make sure the Python Launcher is installed.

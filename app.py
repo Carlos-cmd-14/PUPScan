@@ -114,6 +114,12 @@ def classify_location(latitude, longitude, accuracy, center_latitude, center_lon
     return result, distance
 
 
+def normalize_database_url(database_url):
+    if database_url.startswith("postgres://"):
+        return "postgresql://" + database_url[len("postgres://"):]
+    return database_url
+
+
 def parse_pulse_settings(data):
     try:
         frequency = float(data.get("frequency", 1))
@@ -131,7 +137,12 @@ def parse_pulse_settings(data):
 
 
 def create_app():
-    app = Flask(__name__)
+    is_vercel = bool(os.environ.get("VERCEL"))
+    app = Flask(
+        __name__,
+        static_folder=None if is_vercel else "public/static",
+        static_url_path="/static",
+    )
     tls_cert = os.environ.get("PUPSCAN_TLS_CERT", "").strip()
     tls_key = os.environ.get("PUPSCAN_TLS_KEY", "").strip()
     if bool(tls_cert) != bool(tls_key):
@@ -140,13 +151,25 @@ def create_app():
         raise ValueError("PUPSCAN_TLS_CERT must point to an existing certificate file")
     if tls_key and not os.path.isfile(tls_key):
         raise ValueError("PUPSCAN_TLS_KEY must point to an existing private key file")
+    secret_key = os.environ.get("PUPSCAN_SECRET_KEY", "").strip()
+    if is_vercel and not secret_key:
+        raise ValueError("PUPSCAN_SECRET_KEY must be set on Vercel")
+    database_url = normalize_database_url(
+        os.environ.get("DATABASE_URL", "sqlite:///pupscan.db")
+    )
+    if is_vercel and database_url.startswith("sqlite:"):
+        raise ValueError("Set DATABASE_URL to a persistent PostgreSQL database on Vercel")
     app.config.update(
-        SECRET_KEY=os.environ.get("PUPSCAN_SECRET_KEY", secrets.token_hex(32)),
-        SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL", "sqlite:///pupscan.db"),
+        SECRET_KEY=secret_key or secrets.token_hex(32),
+        SQLALCHEMY_DATABASE_URI=database_url,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
-        SESSION_COOKIE_SECURE=bool(tls_cert),
+        SESSION_COOKIE_SECURE=(
+            bool(tls_cert)
+            or is_vercel
+            or os.environ.get("PUPSCAN_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+        ),
         TLS_CERT_FILE=tls_cert or None,
         TLS_KEY_FILE=tls_key or None,
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
@@ -188,7 +211,7 @@ def create_app():
 
     @app.get("/image.png")
     def logo():
-        return send_from_directory(app.root_path, "image.png")
+        return send_from_directory(os.path.join(app.root_path, "public"), "image.png")
 
     @app.get("/api/dashboard")
     @login_required
