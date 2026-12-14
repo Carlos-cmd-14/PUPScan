@@ -1306,14 +1306,41 @@ def create_app():
                             "Cache-Control": "private, no-store",
                         })
 
+    @app.get("/api/feedback/classes")
+    @roles_required("Student")
+    def feedback_classes():
+        rows = Class.query.join(
+            AttendanceSession, AttendanceSession.class_id == Class.id
+        ).join(
+            AttendanceRecord, AttendanceRecord.session_id == AttendanceSession.id
+        ).filter(
+            AttendanceRecord.student_id == current_user.id
+        ).distinct().order_by(Class.name, Class.section).all()
+        return jsonify([{
+            "id": c.id,
+            "code": c.code,
+            "name": c.name,
+            "section": c.section,
+        } for c in rows])
+
     @app.post("/api/feedback")
     @roles_required("Student")
     def submit_feedback():
         d = request.get_json(silent=True) or {}
-        c = db.session.get(Class, d.get("class_id"))
-        rating = int(d.get("rating", 0))
-        if not c or not Enrollment.query.filter_by(class_id=c.id, user_id=current_user.id, active=True).first():
-            return jsonify(error="You are not enrolled in this class"), 403
+        try:
+            class_id = int(d.get("class_id"))
+            rating = int(d.get("rating", 0))
+        except (TypeError, ValueError):
+            return jsonify(error="Select a class and rating"), 400
+        c = db.session.get(Class, class_id)
+        attended = c and AttendanceRecord.query.join(
+            AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id
+        ).filter(
+            AttendanceRecord.student_id == current_user.id,
+            AttendanceSession.class_id == c.id,
+        ).first()
+        if not attended:
+            return jsonify(error="You can only leave feedback for a class you have attended"), 403
         if rating < 1 or rating > 5:
             return jsonify(error="Rating must be from 1 to 5"), 400
         db.session.add(Feedback(student_id=current_user.id, class_id=c.id, rating=rating,

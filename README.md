@@ -10,7 +10,8 @@ a way to check in using QR codes.
 - **Instructors** manage their classes, start and end attendance sessions,
   monitor check-ins, and review flagged records individually or in batches.
 - **Students** enroll in classes, scan session QR codes, and view their
-  attendance history.
+  attendance history. They can rate classes after an attendance record is
+  recorded for them.
 - **Attendance reports** can be filtered by subject and date, with an optional
   overview.
 - **Profiles** support username and password changes, profile pictures, and

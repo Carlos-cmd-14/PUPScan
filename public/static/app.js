@@ -1304,10 +1304,29 @@ async function renderReports(main) {
 }
 
 async function renderFeedback(main) {
-  const classes=await api("/api/classes",{method:"GET"});
-  main.innerHTML=currentUser.role==="Student"?`<section class="panel feedback-panel"><h2>Submit class feedback</h2><form id="feedbackForm"><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></label><label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label><label>Comment <span class="field-optional">Optional</span><textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label><button class="primary">Submit feedback</button></form></section>`:`<section class="panel"><h2>Class feedback</h2><p class="muted">Feedback summaries are available to instructors and administrators.</p></section>`;
+  if(currentUser.role!=="Student") {
+    main.innerHTML='<section class="panel"><h2>Class feedback</h2><p class="muted">Feedback summaries are available to instructors and administrators.</p></section>';
+    return;
+  }
+  const classes=await api("/api/feedback/classes",{method:"GET"});
+  if(!classes.length) {
+    main.innerHTML='<section class="panel feedback-panel"><h2>Class feedback</h2><p class="muted">You can submit feedback after an attendance record has been recorded for one of your classes.</p></section>';
+    return;
+  }
+  main.innerHTML=`<section class="panel feedback-panel"><h2>Submit class feedback</h2><form id="feedbackForm"><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.code)} · ${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label><label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label><label>Comment <span class="field-optional">Optional</span><textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label><button class="primary" type="submit">Submit feedback</button></form></section>`;
   const form=document.querySelector("#feedbackForm");
-  if(form)form.onsubmit=async event=>{event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.rating=Number(d.rating);try{await api("/api/feedback",{method:"POST",body:JSON.stringify(d)});toast("Feedback submitted", "success");event.currentTarget.reset();}catch(e){toast(e.message);}};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const feedbackForm=event.currentTarget;
+    const d=Object.fromEntries(new FormData(feedbackForm));
+    d.class_id=Number(d.class_id);
+    d.rating=Number(d.rating);
+    try {
+      await api("/api/feedback",{method:"POST",body:JSON.stringify(d)});
+      toast("Feedback submitted", "success");
+      feedbackForm.reset();
+    } catch(e) { toast(e.message); }
+  };
 }
 
 async function renderNotifications(main) {
