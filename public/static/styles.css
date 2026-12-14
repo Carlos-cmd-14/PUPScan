@@ -52,7 +52,9 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .legal-links a{display:flex;flex:1 1 140px;align-items:center;justify-content:center;min-height:44px;padding:10px 12px;border:1px solid #e9cbd5;border-radius:9px;background:#fff8fa;color:var(--burgundy);font-weight:700;text-align:center;text-decoration:none;transition:background .15s,border-color .15s,transform .15s}
 .legal-links a:hover{border-color:#d8aab9;background:var(--burgundy-soft);transform:translateY(-1px)}
 .login-card>.legal-links{margin:12px 0 0}
+.login-card>.legal-links+form{margin-top:12px}
 .legal-agreement{display:flex!important;align-items:flex-start;gap:10px;line-height:1.45}
+.login-card .legal-agreement{padding:4px 2px}
 .legal-agreement input{width:18px!important;height:18px!important;flex:0 0 18px;margin:2px 0 0!important}
 .legal-agreement span{font-weight:500}
 .sidebar-legal{display:grid;gap:8px;margin:16px 8px 0;padding-top:14px;border-top:1px solid var(--line);font-size:var(--font-xs)}
