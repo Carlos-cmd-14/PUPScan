@@ -117,6 +117,8 @@ def classify_location(latitude, longitude, accuracy, center_latitude, center_lon
 def normalize_database_url(database_url):
     if database_url.startswith("postgres://"):
         return "postgresql://" + database_url[len("postgres://"):]
+    if database_url.startswith("postgresql+psycopg://"):
+        return "postgresql+psycopg2://" + database_url[len("postgresql+psycopg://"):]
     return database_url
 
 

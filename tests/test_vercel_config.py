@@ -13,6 +13,12 @@ class VercelConfigurationTests(unittest.TestCase):
             "postgresql://user:pass@host/db",
         )
 
+    def test_psycopg_three_url_uses_installed_psycopg_two_driver(self):
+        self.assertEqual(
+            normalize_database_url("postgresql+psycopg://user:pass@host/db"),
+            "postgresql+psycopg2://user:pass@host/db",
+        )
+
     def test_vercel_requires_a_secret_key(self):
         original_vercel = os.environ.get("VERCEL")
         original_secret = os.environ.get("PUPSCAN_SECRET_KEY")
