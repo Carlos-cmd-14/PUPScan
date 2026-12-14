@@ -143,3 +143,15 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .report-counts strong{font-size:var(--font-lg)}
 @media(max-width:900px){.scanner-grid,.report-grid{grid-template-columns:1fr}.scanner-intro{grid-template-columns:1fr}}
 @media(max-width:680px){.scanner-viewport{min-height:260px;padding:10px}.scanner-frame{min-height:230px}.camera-panel{padding:14px}.camera-panel-head{align-items:flex-start;flex-direction:column}.report-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.bulk-review{align-items:flex-start;flex-direction:column}}
+html,body{max-width:100%;overflow-x:hidden}
+#app,.app-shell,.workspace,.main-content{min-width:0;max-width:100%}
+@media(max-width:680px){
+  .app-shell,.workspace,.topbar,.main-content{width:100%;min-width:0}
+  .main-content{max-width:100%}
+  .dashboard-hero,.stats-grid,.dashboard-grid,.dashboard-note{width:100%;min-width:0}
+  .dashboard-hero>div,.hero-actions,.stats-grid>*,.dashboard-grid>*{min-width:0;max-width:100%}
+  .hero-actions .secondary{max-width:100%;white-space:normal}
+  .class-info{min-width:0}
+  .class-info strong,.class-info small{overflow-wrap:anywhere}
+}
+@media(max-width:360px){.stats-grid{grid-template-columns:1fr}}
