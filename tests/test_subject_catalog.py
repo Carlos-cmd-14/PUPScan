@@ -22,8 +22,11 @@ class SubjectCatalogTests(unittest.TestCase):
                 username="instructor", role="Instructor", name="Instructor",
             )
             instructor.set_password("password1")
-            db.session.add(instructor)
+            admin = User(username="admin", role="Administrator", name="Administrator")
+            admin.set_password("password1")
+            db.session.add_all([instructor, admin])
             db.session.commit()
+            self.instructor_id = instructor.id
         self.client = app.test_client()
 
     def test_year_level_is_inferred_from_legacy_section(self):
@@ -31,9 +34,14 @@ class SubjectCatalogTests(unittest.TestCase):
         self.assertEqual(infer_year_level("Section A"), "Other")
 
     def test_class_creation_requires_a_year_level(self):
-        self.client.post("/api/login", json={
+        login = self.client.post("/api/login", json={
             "username": "instructor", "password": "password1",
         })
+        self.assertEqual(login.status_code, 200)
+        consent = self.client.post(
+            "/api/legal-consent", json={"agree_to_policy": True}
+        )
+        self.assertEqual(consent.status_code, 200)
         data = {
             "code": "IT 101",
             "name": "Introduction to Computing",
@@ -51,6 +59,30 @@ class SubjectCatalogTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         classes = self.client.get("/api/classes").json
         self.assertEqual(classes[0]["year_level"], "1st Year")
+
+    def test_admin_class_creation_requires_an_active_instructor(self):
+        login = self.client.post("/api/login", json={
+            "username": "admin", "password": "password1",
+        })
+        self.assertEqual(login.status_code, 200)
+        consent = self.client.post(
+            "/api/legal-consent", json={"agree_to_policy": True}
+        )
+        self.assertEqual(consent.status_code, 200)
+        data = {
+            "code": "IT 101",
+            "name": "Introduction to Computing",
+            "section": "BSIT 1-1",
+            "year_level": "1st Year",
+        }
+
+        missing_instructor = self.client.post("/api/classes", json=data)
+        self.assertEqual(missing_instructor.status_code, 400)
+        self.assertIn("instructor", missing_instructor.json["error"].lower())
+
+        data["instructor_id"] = str(self.instructor_id)
+        response = self.client.post("/api/classes", json=data)
+        self.assertEqual(response.status_code, 201)
 
     def test_existing_database_gets_year_level_column(self):
         with app.app_context():

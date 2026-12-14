@@ -14,17 +14,22 @@ from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from sqlalchemy import inspect, or_, text
+from werkzeug.exceptions import RequestEntityTooLarge
 import qrcode
 import base64
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from models import (
     db, User, Class, Enrollment, AttendanceSession, QRToken, AttendanceRecord,
     AttendanceLocationCheck, AttendanceCorrection, PulseSession, PulseEvent, Feedback,
-    Notification, AuditLog, AuditLogScope
+    Notification, AuditLog, AuditLogScope, UserProfile
 )
-from auth import auth_bp, is_valid_email, roles_required
+from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
+MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
+MAX_IMAGE_PIXELS = 20_000_000
+MAX_BATCH_REVIEW_RECORDS = 100
 
 
 def utcnow():
@@ -91,6 +96,40 @@ def record_audit(actor_id, action, details=None, *, class_id=None, session_id=No
     return event
 
 
+def apply_location_review(record, decision, actor_id):
+    old_status = record.status
+    if decision == "allow":
+        elapsed = max(
+            0,
+            int((record.recorded_at - record.session.start_time).total_seconds() // 60),
+        )
+        record.status = (
+            "Late" if elapsed >= record.session.late_threshold_minutes else "Present"
+        )
+    else:
+        record.status = "Absent"
+    check = record.location_check
+    check.instructor_decision = decision
+    check.reviewed_by = actor_id
+    check.reviewed_at = utcnow()
+    db.session.add(AttendanceCorrection(
+        record_id=record.id,
+        actor_id=actor_id,
+        old_status=old_status,
+        new_status=record.status,
+        details=f"Location review: {decision}",
+    ))
+    record_audit(
+        actor_id,
+        "attendance_location_reviewed",
+        f"Record {record.id}: {decision} as {record.status}",
+        class_id=record.session.class_id,
+        session_id=record.session_id,
+        subject_user_id=record.student_id,
+    )
+    return record.status
+
+
 def distance_meters(latitude, longitude, center_latitude, center_longitude):
     earth_radius_meters = 6_371_000
     lat1, lat2 = math.radians(latitude), math.radians(center_latitude)
@@ -138,6 +177,45 @@ def parse_pulse_settings(data):
     return frequency, flash_duration, pulse_count
 
 
+def normalize_uploaded_image(data, allowed_formats, output_format):
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            source_format = image.format
+            if source_format not in allowed_formats:
+                raise ValueError("Choose a valid JPEG or PNG image")
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                raise ValueError("Image dimensions are too large")
+            image.verify()
+        with Image.open(io.BytesIO(data)) as image:
+            image = ImageOps.exif_transpose(image)
+            image.load()
+            target_format = source_format if output_format == "PRESERVE" else output_format
+            if target_format == "JPEG":
+                if "A" in image.getbands():
+                    rgba = image.convert("RGBA")
+                    background = Image.new("RGB", rgba.size, "white")
+                    background.paste(rgba, mask=rgba.getchannel("A"))
+                    image = background
+                else:
+                    image = image.convert("RGB")
+            elif "A" in image.getbands():
+                image = image.convert("RGBA")
+            else:
+                image = image.convert("RGB")
+            output = io.BytesIO()
+            save_options = {"optimize": True}
+            if target_format == "JPEG":
+                save_options["quality"] = 88
+            image.save(output, format=target_format, **save_options)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as error:
+        raise ValueError("The uploaded image could not be read") from error
+    result = output.getvalue()
+    if len(result) > MAX_PROFILE_UPLOAD_SIZE:
+        raise ValueError("The processed image must be 5 MB or smaller")
+    mime = "image/jpeg" if target_format == "JPEG" else "image/png"
+    return result, mime
+
+
 def create_app():
     is_vercel = bool(os.environ.get("VERCEL"))
     app = Flask(
@@ -172,6 +250,7 @@ def create_app():
             or is_vercel
             or os.environ.get("PUPSCAN_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
         ),
+        MAX_CONTENT_LENGTH=MAX_PROFILE_UPLOAD_SIZE + 1024 * 1024,
         TLS_CERT_FILE=tls_cert or None,
         TLS_KEY_FILE=tls_key or None,
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
@@ -203,9 +282,37 @@ def create_app():
     Limiter(key_func=get_remote_address, app=app, default_limits=["200 per minute"])
     app.register_blueprint(auth_bp)
 
+    @app.before_request
+    def require_legal_consent():
+        consent_exempt_paths = {
+            "/api/csrf", "/api/session", "/api/login",
+            "/api/logout", "/api/legal-consent",
+        }
+        if (
+            current_user.is_authenticated
+            and request.path.startswith("/api/")
+            and request.path not in consent_exempt_paths
+            and not has_legal_consent(current_user)
+        ):
+            return jsonify(
+                error="Accept the Data Policy and Terms and Conditions before continuing"
+            ), 403
+
+    @app.errorhandler(RequestEntityTooLarge)
+    def request_entity_too_large(error):
+        return jsonify(error="Uploads are limited to 5 MB per file"), 413
+
     @app.get("/")
     def index():
         return render_template("index.html")
+
+    @app.get("/data-policy")
+    def data_policy():
+        return render_template("data_policy.html")
+
+    @app.get("/terms")
+    def terms_and_conditions():
+        return render_template("terms.html")
 
     @app.get("/api/csrf")
     def csrf_token():
@@ -215,6 +322,145 @@ def create_app():
     def logo():
         return send_from_directory(os.path.join(app.root_path, "public"), "image.png")
 
+    @app.get("/api/profile")
+    @login_required
+    def get_profile():
+        profile = db.session.get(UserProfile, current_user.id)
+        cor_uploaded = bool(
+            profile and current_user.role == "Student" and profile.cor_data
+        )
+        return jsonify(
+            id=current_user.id,
+            name=current_user.name,
+            username=current_user.username,
+            role=current_user.role,
+            profile_picture_url="/api/profile/photo" if profile and profile.photo_data else None,
+            cor_uploaded=cor_uploaded,
+            cor_uploaded_at=(
+                utc_isoformat(profile.cor_uploaded_at)
+                if cor_uploaded and profile.cor_uploaded_at else None
+            ),
+            verification_label=(
+                "Verified (COR uploaded)" if cor_uploaded else "Not verified"
+            ) if current_user.role == "Student" else None,
+        )
+
+    @app.put("/api/profile")
+    @login_required
+    def update_profile():
+        data = request.get_json(silent=True) or {}
+        username = str(data.get("username", current_user.username)).strip()
+        new_password = str(data.get("new_password", ""))
+        username_changed = username != current_user.username
+        if not username_changed and not new_password:
+            return jsonify(error="Enter a new username or password to save changes"), 400
+        if username_changed and not 3 <= len(username) <= 80:
+            return jsonify(error="Username must be between 3 and 80 characters"), 400
+        if new_password and not 8 <= len(new_password) <= 128:
+            return jsonify(error="New password must be between 8 and 128 characters"), 400
+        if not current_user.check_password(str(data.get("current_password", ""))):
+            return jsonify(error="Current password is incorrect"), 403
+        if username_changed:
+            duplicate = User.query.filter(
+                User.username == username,
+                User.id != current_user.id,
+            ).first()
+            if duplicate:
+                return jsonify(error="That username is already in use"), 409
+            current_user.username = username
+        if new_password:
+            current_user.set_password(new_password)
+        record_audit(
+            current_user.id,
+            "profile_updated",
+            "Username or password changed",
+            subject_user_id=current_user.id,
+        )
+        db.session.commit()
+        return jsonify(ok=True, username=current_user.username)
+
+    @app.get("/api/profile/photo")
+    @login_required
+    def get_profile_photo():
+        profile = db.session.get(UserProfile, current_user.id)
+        if not profile or not profile.photo_data:
+            return jsonify(error="Profile picture not found"), 404
+        response = Response(profile.photo_data, mimetype=profile.photo_mime)
+        response.headers["Content-Disposition"] = "inline; filename=profile-picture.jpg"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.post("/api/profile/photo")
+    @login_required
+    def upload_profile_photo():
+        uploaded = request.files.get("file")
+        if not uploaded:
+            return jsonify(error="Choose a JPEG or PNG profile picture"), 400
+        raw_data = uploaded.read(MAX_PROFILE_UPLOAD_SIZE + 1)
+        if not raw_data or len(raw_data) > MAX_PROFILE_UPLOAD_SIZE:
+            return jsonify(error="Profile pictures must be 5 MB or smaller"), 400
+        try:
+            image_data, image_mime = normalize_uploaded_image(
+                raw_data, {"JPEG", "PNG"}, "JPEG"
+            )
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        profile = db.session.get(UserProfile, current_user.id)
+        if not profile:
+            profile = UserProfile(user_id=current_user.id)
+            db.session.add(profile)
+        profile.photo_data = image_data
+        profile.photo_mime = image_mime
+        record_audit(
+            current_user.id,
+            "profile_picture_updated",
+            "Profile picture uploaded",
+            subject_user_id=current_user.id,
+        )
+        db.session.commit()
+        return jsonify(ok=True, profile_picture_url="/api/profile/photo")
+
+    @app.post("/api/profile/cor")
+    @login_required
+    def upload_certificate_of_registration():
+        if current_user.role != "Student":
+            return jsonify(error="Only students can upload a certificate of registration"), 403
+        uploaded = request.files.get("file")
+        if not uploaded:
+            return jsonify(error="Choose a PDF, JPEG, or PNG certificate"), 400
+        raw_data = uploaded.read(MAX_PROFILE_UPLOAD_SIZE + 1)
+        if not raw_data or len(raw_data) > MAX_PROFILE_UPLOAD_SIZE:
+            return jsonify(error="Certificates must be 5 MB or smaller"), 400
+        if raw_data.startswith(b"%PDF-"):
+            document_data, document_mime = raw_data, "application/pdf"
+        else:
+            try:
+                document_data, document_mime = normalize_uploaded_image(
+                    raw_data, {"JPEG", "PNG"}, "PRESERVE"
+                )
+            except ValueError as error:
+                return jsonify(error="Upload a valid PDF, JPEG, or PNG certificate"), 400
+        profile = db.session.get(UserProfile, current_user.id)
+        if not profile:
+            profile = UserProfile(user_id=current_user.id)
+            db.session.add(profile)
+        profile.cor_data = document_data
+        profile.cor_mime = document_mime
+        profile.cor_uploaded_at = utcnow()
+        record_audit(
+            current_user.id,
+            "certificate_of_registration_uploaded",
+            "Certificate of registration uploaded",
+            subject_user_id=current_user.id,
+        )
+        db.session.commit()
+        return jsonify(
+            ok=True,
+            verified=True,
+            verified_at=utc_isoformat(profile.cor_uploaded_at),
+        )
+
     @app.get("/api/dashboard")
     @login_required
     def dashboard():
@@ -222,6 +468,13 @@ def create_app():
             return jsonify(
                 students=User.query.filter_by(role="Student", active=True).count(),
                 instructors=User.query.filter_by(role="Instructor", active=True).count(),
+                cor_uploaded_students=UserProfile.query.join(
+                    User, UserProfile.user_id == User.id
+                ).filter(
+                    User.role == "Student",
+                    User.active.is_(True),
+                    UserProfile.cor_data.isnot(None),
+                ).count(),
                 classes=Class.query.count(),
                 sessions=AttendanceSession.query.count(),
                 activity=[{"action": x.action, "details": x.details or "", "time": utc_isoformat(x.created_at)}
@@ -252,9 +505,12 @@ def create_app():
         late = sum(r.status == "Late" for r in records)
         absent = sum(r.status == "Absent" for r in records)
         total = present + late + absent
+        profile = db.session.get(UserProfile, current_user.id)
+        cor_uploaded = bool(profile and profile.cor_data)
         return jsonify(
             percentage=round((present + late) / total * 100, 1) if total else 0,
             present=present, late=late, absent=absent,
+            cor_uploaded=cor_uploaded,
             classes=[{"id": e.class_.id, "code": e.class_.code, "name": e.class_.name,
                       "section": e.class_.section, "year_level": class_year_level(e.class_),
                       "schedule": e.class_.schedule or "Schedule not set",
@@ -353,8 +609,52 @@ def create_app():
         if search:
             users = [u for u in users if search in u.name.lower() or search in (u.username or "").lower()
                      or search in (u.student_id or "").lower()]
+        user_ids = [u.id for u in users]
+        profiles = {
+            profile.user_id: profile
+            for profile in UserProfile.query.filter(
+                UserProfile.user_id.in_(user_ids)
+            ).all()
+        } if user_ids else {}
         return jsonify([{"id": u.id, "name": u.name, "username": u.username, "email": u.email,
-                         "role": u.role, "student_id": u.student_id, "active": u.active} for u in users])
+                         "role": u.role, "student_id": u.student_id, "active": u.active,
+                         "cor_uploaded": bool(
+                             u.role == "Student"
+                             and profiles.get(u.id)
+                             and profiles[u.id].cor_data
+                         )} for u in users])
+
+    @app.get("/api/users/<int:user_id>/cor")
+    @roles_required("Administrator")
+    def download_student_cor(user_id):
+        student = db.session.get(User, user_id)
+        profile = db.session.get(UserProfile, user_id)
+        if (
+            not student or student.role != "Student"
+            or not profile or not profile.cor_data or not profile.cor_mime
+        ):
+            return jsonify(error="Certificate of registration not found"), 404
+        extension = {
+            "application/pdf": "pdf",
+            "image/jpeg": "jpg",
+            "image/png": "png",
+        }.get(profile.cor_mime)
+        if not extension:
+            return jsonify(error="Unsupported certificate format"), 415
+        record_audit(
+            current_user.id,
+            "student_cor_viewed",
+            f"Student account {student.id}",
+            subject_user_id=student.id,
+        )
+        db.session.commit()
+        response = Response(profile.cor_data, mimetype=profile.cor_mime)
+        response.headers["Content-Disposition"] = (
+            f"attachment; filename=certificate-of-registration.{extension}"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.post("/api/users")
     @roles_required("Administrator")
@@ -366,15 +666,25 @@ def create_app():
         username = str(d.get("username", "")).strip()
         email = str(d.get("email", "")).strip().lower()
         password = str(d.get("password", ""))
+        name = str(d.get("name", "")).strip()
+        student_id = str(d.get("student_id", "")).strip() or None
+        if not name or len(name) > 120:
+            return jsonify(error="Name is required and must be 120 characters or fewer"), 400
         if len(username) < 3 or len(password) < 8:
             return jsonify(error="Username is required and password must be at least 8 characters"), 400
         if not is_valid_email(email):
             return jsonify(error="Enter a valid email address, such as name@example.com"), 400
-        if User.query.filter((User.username == username) | (User.email == email)).first():
-            return jsonify(error="Username or email already exists"), 409
-        u = User(username=username, role=role, name=str(d.get("name", "")).strip(),
-                 email=email,
-                 student_id=str(d.get("student_id", "")).strip() or None)
+        if role == "Student" and not student_id:
+            return jsonify(error="Student ID is required for student accounts"), 400
+        if student_id and len(student_id) > 30:
+            return jsonify(error="Student ID must be 30 characters or fewer"), 400
+        duplicate_conditions = [User.username == username, User.email == email]
+        if student_id:
+            duplicate_conditions.append(User.student_id == student_id)
+        if User.query.filter(or_(*duplicate_conditions)).first():
+            return jsonify(error="Username, email, or Student ID already exists"), 409
+        u = User(username=username, role=role, name=name, email=email,
+                 student_id=student_id if role == "Student" else None)
         u.set_password(password)
         db.session.add(u)
         db.session.flush()
@@ -437,11 +747,16 @@ def create_app():
                 return jsonify(error="Course code, subject name, and section are required"), 400
             if year_level not in YEAR_LEVELS:
                 return jsonify(error="Select a valid year level"), 400
-            instructor_id = current_user.id if current_user.role == "Instructor" else d.get("instructor_id") or None
-            if instructor_id:
-                instructor = db.session.get(User, instructor_id)
-                if not instructor or instructor.role != "Instructor" or not instructor.active:
+            if current_user.role == "Instructor":
+                instructor_id = current_user.id
+            else:
+                raw_instructor_id = str(d.get("instructor_id", "")).strip()
+                if not raw_instructor_id.isdecimal():
                     return jsonify(error="Select an active instructor account"), 400
+                instructor_id = int(raw_instructor_id)
+            instructor = db.session.get(User, instructor_id)
+            if not instructor or instructor.role != "Instructor" or not instructor.active:
+                return jsonify(error="Select an active instructor account"), 400
             c = Class(code=code, name=name, section=section, year_level=year_level,
                       room=str(d.get("room", "")).strip(), schedule=str(d.get("schedule", "")).strip(),
                       instructor_id=instructor_id)
@@ -533,12 +848,19 @@ def create_app():
                 return jsonify(error="Select a valid year level"), 400
             c.year_level = year_level
         fields = ("code", "name", "section", "room", "schedule")
-        if current_user.role == "Administrator":
-            fields += ("instructor_id",)
         for field in fields:
             if field in d:
                 setattr(c, field, d[field] or None)
-        if current_user.role == "Instructor":
+        if current_user.role == "Administrator" and "instructor_id" in d:
+            raw_instructor_id = str(d["instructor_id"] or "").strip()
+            if not raw_instructor_id.isdecimal():
+                return jsonify(error="Select an active instructor account"), 400
+            instructor_id = int(raw_instructor_id)
+            instructor = db.session.get(User, instructor_id)
+            if not instructor or instructor.role != "Instructor" or not instructor.active:
+                return jsonify(error="Select an active instructor account"), 400
+            c.instructor_id = instructor_id
+        elif current_user.role == "Instructor":
             c.instructor_id = current_user.id
         record_audit(current_user.id, "class_updated", c.name, class_id=c.id)
         db.session.commit()
@@ -642,13 +964,17 @@ def create_app():
                 return jsonify(error="Class is not assigned to you"), 403
             try:
                 sd = date.fromisoformat(d["session_date"])
-                st = datetime.fromisoformat(d["start_time"])
-            except (KeyError, ValueError):
-                return jsonify(error="Valid date and start time are required"), 400
+                late_threshold = int(d.get("late_threshold_minutes", 15))
+            except (KeyError, TypeError, ValueError):
+                return jsonify(error="A valid session date and late threshold are required"), 400
+            title = str(d.get("title", "")).strip()
+            if not title or len(title) > 160:
+                return jsonify(error="Session title is required and must be 160 characters or fewer"), 400
+            if not 0 <= late_threshold <= 240:
+                return jsonify(error="Late threshold must be between 0 and 240 minutes"), 400
             s = AttendanceSession(class_id=c.id, instructor_id=current_user.id,
-                                  title=d["title"].strip(), session_date=sd, start_time=st,
-                                  duration_minutes=int(d.get("duration_minutes", 60)),
-                                  late_threshold_minutes=int(d.get("late_threshold_minutes", 15)),
+                                  title=title, session_date=sd, start_time=utcnow(),
+                                  late_threshold_minutes=late_threshold,
                                   status="draft")
             db.session.add(s)
             db.session.flush()
@@ -683,9 +1009,8 @@ def create_app():
         } for r in s.records]
         return {"id": s.id, "title": s.title, "class_id": s.class_id, "class": s.class_.name,
                 "section": s.class_.section, "status": s.status, "session_date": s.session_date.isoformat(),
-                "start_time": s.start_time.isoformat() if s.status == "draft" else utc_isoformat(s.start_time),
                 "end_time": utc_isoformat(s.end_time) if s.end_time else None,
-                "duration_minutes": s.duration_minutes, "late_threshold_minutes": s.late_threshold_minutes,
+                "late_threshold_minutes": s.late_threshold_minutes,
                 "records": records}
 
     @app.put("/api/sessions/<int:session_id>")
@@ -697,13 +1022,11 @@ def create_app():
         if s.status != "draft":
             return jsonify(error="Only draft sessions can be edited"), 409
         d = request.get_json(silent=True) or {}
-        for field in ("title", "duration_minutes", "late_threshold_minutes"):
+        for field in ("title", "late_threshold_minutes"):
             if field in d:
                 setattr(s, field, d[field])
         if d.get("session_date"):
             s.session_date = date.fromisoformat(d["session_date"])
-        if d.get("start_time"):
-            s.start_time = datetime.fromisoformat(d["start_time"])
         record_audit(current_user.id, "session_updated", f"Session {s.id}: {s.title}",
                      class_id=s.class_id, session_id=s.id)
         db.session.commit()
@@ -719,12 +1042,12 @@ def create_app():
             return jsonify(error="Session is not in draft status"), 409
         s.status = "active"
         s.start_time = utcnow()
-        s.end_time = s.start_time + timedelta(minutes=s.duration_minutes)
+        s.end_time = None
         raw = secrets.token_urlsafe(24)
         token_hash = hashlib.sha256(raw.encode()).hexdigest()
         QRToken.query.filter_by(session_id=s.id, active=True).update({"active": False})
         qr = QRToken(session_id=s.id, token_hash=token_hash,
-                     expires_at=s.end_time, active=True)
+                     expires_at=datetime.max, active=True)
         db.session.add(qr)
         record_audit(current_user.id, "session_started", f"Session {s.id}",
                      class_id=s.class_id, session_id=s.id)
@@ -733,7 +1056,7 @@ def create_app():
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         data_uri = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
-        return jsonify(token=raw, qr=data_uri, expires_at=utc_isoformat(s.end_time))
+        return jsonify(token=raw, qr=data_uri, expires_at=None)
 
     @app.post("/api/sessions/<int:session_id>/end")
     @roles_required("Instructor")
@@ -787,7 +1110,10 @@ def create_app():
             return jsonify(error="This QR code is invalid or has been ended"), 410
         s = qr.session
         now = utcnow()
-        if s.status != "active" or qr.expires_at <= now or s.end_time <= now:
+        if (
+            s.status != "active" or qr.expires_at <= now
+            or (s.end_time is not None and s.end_time <= now)
+        ):
             qr.active = False
             db.session.commit()
             return jsonify(error="This attendance session is inactive or expired"), 410
@@ -860,46 +1186,125 @@ def create_app():
         if decision not in ("allow", "deny"):
             return jsonify(error="Decision must be allow or deny"), 400
 
-        old_status = record.status
-        if decision == "allow":
-            elapsed = max(0, int((record.recorded_at - record.session.start_time).total_seconds() // 60))
-            record.status = "Late" if elapsed >= record.session.late_threshold_minutes else "Present"
-        else:
-            record.status = "Absent"
-        check = record.location_check
-        check.instructor_decision = decision
-        check.reviewed_by = current_user.id
-        check.reviewed_at = utcnow()
-        db.session.add(AttendanceCorrection(
-            record_id=record.id, actor_id=current_user.id,
-            old_status=old_status, new_status=record.status,
-            details=f"Location review: {decision}",
-        ))
-        record_audit(current_user.id, "attendance_location_reviewed",
-                     f"Record {record.id}: {decision} as {record.status}",
-                     class_id=record.session.class_id, session_id=record.session_id,
-                     subject_user_id=record.student_id)
+        status = apply_location_review(record, decision, current_user.id)
         db.session.commit()
-        return jsonify(ok=True, status=record.status)
+        return jsonify(ok=True, status=status)
 
-    @app.get("/api/reports/csv")
+    @app.post("/api/attendance/review-batch")
+    @roles_required("Administrator", "Instructor")
+    def review_attendance_location_batch():
+        record_ids = (request.get_json(silent=True) or {}).get("record_ids")
+        if (
+            not isinstance(record_ids, list)
+            or not 1 <= len(record_ids) <= MAX_BATCH_REVIEW_RECORDS
+            or any(
+                not isinstance(record_id, int)
+                or isinstance(record_id, bool)
+                or record_id < 1
+                for record_id in record_ids
+            )
+            or len(set(record_ids)) != len(record_ids)
+        ):
+            return jsonify(
+                error=f"Select between 1 and {MAX_BATCH_REVIEW_RECORDS} distinct attendance records"
+            ), 400
+        records = AttendanceRecord.query.filter(
+            AttendanceRecord.id.in_(record_ids)
+        ).all()
+        if len(records) != len(record_ids):
+            return jsonify(error="One or more attendance records were not found"), 404
+        if current_user.role == "Instructor" and any(
+            record.session.instructor_id != current_user.id for record in records
+        ):
+            return jsonify(error="You can only review records from your own sessions"), 403
+        if any(
+            record.status != "Pending review" or not record.location_check
+            for record in records
+        ):
+            return jsonify(error="All selected records must be pending location review"), 409
+        reviewed = [
+            {"id": record.id, "status": apply_location_review(
+                record, "allow", current_user.id
+            )}
+            for record in records
+        ]
+        db.session.commit()
+        return jsonify(ok=True, updated=len(reviewed), records=reviewed)
+
+    @app.route("/api/reports/csv", methods=["GET", "POST"])
     @login_required
     def report_csv():
+        filters = request.args
+        if request.method == "POST":
+            filters = request.get_json(silent=True)
+            if not isinstance(filters, dict):
+                return jsonify(error="Provide report details as JSON"), 400
+            if not filters.get("class_id") or not filters.get("date"):
+                return jsonify(error="Subject and date are required for a filtered report"), 400
+        class_id = None
+        if filters.get("class_id") not in (None, ""):
+            try:
+                class_id = int(filters["class_id"])
+            except (TypeError, ValueError):
+                return jsonify(error="Select a valid subject"), 400
+            if class_id < 1:
+                return jsonify(error="Select a valid subject"), 400
+        selected_class = db.session.get(Class, class_id) if class_id else None
+        if class_id and not selected_class:
+            return jsonify(error="Subject not found"), 404
+        if selected_class and current_user.role == "Instructor" and (
+            selected_class.instructor_id != current_user.id
+        ):
+            return jsonify(error="You can only report on your assigned classes"), 403
+        if selected_class and current_user.role == "Student" and not Enrollment.query.filter_by(
+            class_id=selected_class.id,
+            user_id=current_user.id,
+            active=True,
+        ).first():
+            return jsonify(error="You can only report on your enrolled classes"), 403
+        date_value = str(filters.get("date", "")).strip()
+        try:
+            report_date = date.fromisoformat(date_value) if date_value else None
+        except ValueError:
+            return jsonify(error="Enter a valid attendance date"), 400
+        overview = str(filters.get("overview", "")).strip()
+        if len(overview) > 500:
+            return jsonify(error="Overview must be 500 characters or fewer"), 400
+
+        query = AttendanceRecord.query.join(AttendanceSession)
         if current_user.role == "Instructor":
-            rows = AttendanceRecord.query.join(AttendanceSession).filter(
-                AttendanceSession.instructor_id == current_user.id).all()
+            query = query.filter(AttendanceSession.instructor_id == current_user.id)
         elif current_user.role == "Administrator":
-            rows = AttendanceRecord.query.all()
+            pass
         else:
-            rows = AttendanceRecord.query.filter_by(student_id=current_user.id).all()
+            query = query.filter(AttendanceRecord.student_id == current_user.id)
+        if selected_class:
+            query = query.filter(AttendanceSession.class_id == selected_class.id)
+        if report_date:
+            query = query.filter(AttendanceSession.session_date == report_date)
+        rows = query.order_by(
+            AttendanceSession.session_date, AttendanceRecord.recorded_at
+        ).all()
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(["Student", "Student ID", "Class", "Section", "Status", "Recorded At"])
+        writer.writerow(["Subject", selected_class.name if selected_class else "All subjects"])
+        writer.writerow(["Date", report_date.isoformat() if report_date else "All dates"])
+        if overview:
+            writer.writerow(["Overview", overview])
+        writer.writerow([])
+        writer.writerow([
+            "Student", "Student ID", "Class", "Section", "Session Date",
+            "Status", "Recorded At",
+        ])
         for r in rows:
             writer.writerow([r.student.name, r.student.student_id or "", r.session.class_.name,
-                             r.session.class_.section, r.status, utc_isoformat(r.recorded_at)])
+                             r.session.class_.section, r.session.session_date.isoformat(),
+                             r.status, utc_isoformat(r.recorded_at)])
         return Response(out.getvalue(), mimetype="text/csv",
-                        headers={"Content-Disposition": "attachment; filename=pupscan-attendance.csv"})
+                        headers={
+                            "Content-Disposition": "attachment; filename=pupscan-report.csv",
+                            "Cache-Control": "private, no-store",
+                        })
 
     @app.post("/api/feedback")
     @roles_required("Student")

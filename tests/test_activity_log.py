@@ -65,6 +65,10 @@ class ActivityLogAccessTests(unittest.TestCase):
             "/api/login", json={"username": username, "password": "password1"}
         )
         self.assertEqual(response.status_code, 200)
+        consent = self.client.post(
+            "/api/legal-consent", json={"agree_to_policy": True}
+        )
+        self.assertEqual(consent.status_code, 200)
 
     def test_student_sees_only_personal_and_subject_activity(self):
         self.login("student")
@@ -72,7 +76,9 @@ class ActivityLogAccessTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         actions = {item["action"] for item in response.json["items"]}
-        self.assertEqual(actions, {"login", "student_scan", "instructor_review"})
+        self.assertEqual(actions, {
+            "login", "legal_policy_accepted", "student_scan", "instructor_review",
+        })
 
     def test_instructor_sees_only_events_for_assigned_classes(self):
         self.login("instructor")
@@ -80,7 +86,9 @@ class ActivityLogAccessTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         actions = {item["action"] for item in response.json["items"]}
-        self.assertEqual(actions, {"login", "student_scan", "instructor_review"})
+        self.assertEqual(actions, {
+            "login", "legal_policy_accepted", "student_scan", "instructor_review",
+        })
 
     def test_administrator_sees_all_events(self):
         self.login("admin")
@@ -89,7 +97,8 @@ class ActivityLogAccessTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         actions = {item["action"] for item in response.json["items"]}
         self.assertEqual(actions, {
-            "login", "student_scan", "other_student_scan", "instructor_review", "admin_action",
+            "login", "legal_policy_accepted", "student_scan", "other_student_scan",
+            "instructor_review", "admin_action",
         })
 
 

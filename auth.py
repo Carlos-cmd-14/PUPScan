@@ -2,14 +2,22 @@ from functools import wraps
 import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
-from models import db, User, AuditLog
+from models import db, User, AuditLog, LegalConsent
 
 auth_bp = Blueprint("auth", __name__)
+LEGAL_POLICY_VERSION = "1.1"
 EMAIL_PATTERN = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
     r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
     r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
 )
+
+
+def has_legal_consent(user):
+    return LegalConsent.query.filter_by(
+        user_id=user.id,
+        policy_version=LEGAL_POLICY_VERSION,
+    ).first() is not None
 
 
 def is_valid_email(email):
@@ -45,7 +53,10 @@ def login():
     login_user(user, remember=False)
     db.session.add(AuditLog(actor_id=user.id, action="login", details="Successful login"))
     db.session.commit()
-    return jsonify(user={"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id})
+    return jsonify(
+        user={"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id},
+        policy_accepted=has_legal_consent(user),
+    )
 
 
 @auth_bp.post("/api/signup")
@@ -54,6 +65,8 @@ def signup():
         return jsonify(error="Log out before creating another account"), 409
 
     data = request.get_json(silent=True) or {}
+    if data.get("agree_to_policy") is not True:
+        return jsonify(error="You must agree to the Data Policy and Terms and Conditions"), 400
     name = str(data.get("name", "")).strip()
     username = str(data.get("username", "")).strip()
     email = str(data.get("email", "")).strip().lower()
@@ -93,6 +106,10 @@ def signup():
     user.set_password(password)
     db.session.add(user)
     db.session.flush()
+    db.session.add(LegalConsent(
+        user_id=user.id,
+        policy_version=LEGAL_POLICY_VERSION,
+    ))
     db.session.add(AuditLog(actor_id=user.id, action="account_self_registered", details=role))
     db.session.commit()
     login_user(user, remember=False)
@@ -101,7 +118,7 @@ def signup():
         "name": user.name,
         "role": user.role,
         "student_id": user.student_id,
-    }), 201
+    }, policy_accepted=True), 201
 
 
 @auth_bp.post("/api/logout")
@@ -119,5 +136,24 @@ def session_info():
         return jsonify(authenticated=False), 200
     return jsonify(authenticated=True, user={
         "id": current_user.id, "name": current_user.name, "role": current_user.role,
-        "student_id": current_user.student_id
-    })
+        "student_id": current_user.student_id,
+    }, policy_accepted=has_legal_consent(current_user))
+
+
+@auth_bp.post("/api/legal-consent")
+@login_required
+def accept_legal_policy():
+    if (request.get_json(silent=True) or {}).get("agree_to_policy") is not True:
+        return jsonify(error="Agreement to the Data Policy and Terms and Conditions is required"), 400
+    if not has_legal_consent(current_user):
+        db.session.add(LegalConsent(
+            user_id=current_user.id,
+            policy_version=LEGAL_POLICY_VERSION,
+        ))
+        db.session.add(AuditLog(
+            actor_id=current_user.id,
+            action="legal_policy_accepted",
+            details=f"Version {LEGAL_POLICY_VERSION}",
+        ))
+        db.session.commit()
+    return jsonify(ok=True)

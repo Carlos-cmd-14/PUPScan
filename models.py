@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
+from sqlalchemy import LargeBinary
 from werkzeug.security import generate_password_hash, check_password_hash
 
 db = SQLAlchemy()
@@ -22,12 +23,44 @@ class User(UserMixin, db.Model):
         back_populates="instructor",
         foreign_keys="Class.instructor_id",
     )
+    profile = db.relationship(
+        "UserProfile",
+        back_populates="user",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
+
+
+class LegalConsent(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    policy_version = db.Column(db.String(30), nullable=False)
+    accepted_at = db.Column(
+        db.DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    user = db.relationship("User")
+
+
+class UserProfile(db.Model):
+    user_id = db.Column(
+        db.Integer,
+        db.ForeignKey("user.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    photo_data = db.Column(LargeBinary)
+    photo_mime = db.Column(db.String(30))
+    cor_data = db.Column(LargeBinary)
+    cor_mime = db.Column(db.String(30))
+    cor_uploaded_at = db.Column(db.DateTime)
+    user = db.relationship("User", back_populates="profile")
 
 
 class Class(db.Model):

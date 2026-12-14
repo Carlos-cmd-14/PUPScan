@@ -52,7 +52,9 @@ class VercelConfigurationTests(unittest.TestCase):
     def test_local_app_serves_assets_from_public_directory(self):
         test_client = create_app().test_client()
 
-        for path in ("/static/app.js", "/static/styles.css", "/image.png"):
+        for path in (
+            "/static/app.js", "/static/styles.css", "/static/favicon.png", "/image.png"
+        ):
             with self.subTest(path=path):
                 response = test_client.get(path)
                 try:

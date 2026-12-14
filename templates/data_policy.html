@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#8b1538">
+  <title>Data Policy - PUPScan</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png?v=pupscan-mark">
+  <link rel="stylesheet" href="/static/styles.css?v=profile-dashboard">
+</head>
+<body>
+  <main class="legal-page">
+    <article class="legal-content">
+      <a class="legal-back" href="/">Back to PUPScan</a>
+      <h1>Data Policy</h1>
+      <p class="legal-version">Version 1.1 · Effective December 15, 2026</p>
+      <p>PUPScan is an attendance-system prototype operated for the Polytechnic University of the Philippines. Questions about this policy or requests concerning your data can be sent to <a href="mailto:pupscan.admin@gmail.com">pupscan.admin@gmail.com</a>.</p>
+
+      <h2>Information the system handles</h2>
+      <ul>
+        <li>Account details: name, username, email address, role, and Student ID for student accounts. Passwords are stored as password hashes, not readable passwords.</li>
+        <li>Class and enrollment details, attendance status, and the date and time an attendance record is submitted.</li>
+        <li>For a QR attendance scan, the browser may ask to use your location. The system stores the calculated distance, reported accuracy, and geofence result; it does not retain the raw latitude and longitude.</li>
+        <li>Feedback submitted in the system and activity records needed to support account security and attendance review.</li>
+        <li>Profile pictures and certificates of registration uploaded by students. Pictures are resized before storage. COR files are stored for the upload-based prototype status and may be downloaded by administrators for review.</li>
+        <li>Essential session and security information used to keep you signed in and protect requests.</li>
+      </ul>
+
+      <h2>How information is used and who can see it</h2>
+      <p>Information is used to operate attendance, manage classes and accounts, review attendance records, produce authorized reports, and support prototype testing and approved research. Students can see their own records and uploaded profile materials; instructors can see records for their assigned classes; administrators can access system records and student COR uploads. Profile pictures are visible only to the account holder in this prototype.</p>
+      <p>A student is currently marked “Verified” when a COR file is present. This is an automatic upload-based indicator, not an administrator's confirmation that the document is valid. Manual verification is not implemented yet.</p>
+      <p>The application is hosted by Render and its database is hosted by Neon. Some features load software libraries from public content-delivery services. These providers process the requests needed to deliver the service.</p>
+
+      <h2>Location and attendance</h2>
+      <p>Location is requested only when you scan attendance and your browser must grant permission. The result is a validation signal, not definitive proof of physical presence. Unavailable or uncertain location may result in an attendance record being marked for instructor review. Attendance timestamps are stored in UTC and displayed in your local time zone.</p>
+
+      <h2>Retention and requests</h2>
+      <p>The retention period specified for student-linked account, attendance, profile picture, and COR data is for as long as the student is enrolled at the university. The prototype does not automatically delete records when enrollment ends. Contact the address above about access, correction, or deletion requests and the handling of records after enrollment; applicable university and research requirements may also apply.</p>
+
+      <h2>Research use and agreement</h2>
+      <p>Public self-signups require agreement to this policy and the Terms and Conditions. Existing users must accept the updated version once before continuing. This agreement is not a substitute for study-specific informed consent, required ethics review, or other university approvals before research data is collected or used.</p>
+    </article>
+  </main>
+</body>
+</html>

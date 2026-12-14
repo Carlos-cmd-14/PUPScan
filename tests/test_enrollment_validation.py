@@ -47,6 +47,10 @@ class EnrollmentValidationTests(unittest.TestCase):
             "/api/login", json={"username": username, "password": "password1"}
         )
         self.assertEqual(response.status_code, 200)
+        consent = self.client.post(
+            "/api/legal-consent", json={"agree_to_policy": True}
+        )
+        self.assertEqual(consent.status_code, 200)
 
     def enroll_as_admin(self, student_id):
         return self.client.post(

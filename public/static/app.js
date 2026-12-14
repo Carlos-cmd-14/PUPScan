@@ -47,9 +47,30 @@ async function api(path, options = {}) {
   return data;
 }
 
-function toast(message) {
+async function uploadForm(path, form) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "X-CSRFToken": csrf },
+    body: new FormData(form),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || "Upload failed");
+  return data;
+}
+
+function toast(message, type = "error") {
   const el = document.querySelector("#toast");
-  el.textContent = message;
+  const icon = document.createElement("span");
+  icon.className = "toast-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.textContent = type === "success" ? "✓" : type === "info" ? "i" : "!";
+  const text = document.createElement("span");
+  text.textContent = message;
+  el.replaceChildren(icon, text);
+  el.className = `toast toast-${type}`;
+  el.setAttribute("role", type === "error" ? "alert" : "status");
+  el.setAttribute("aria-live", type === "error" ? "assertive" : "polite");
+  el.setAttribute("aria-atomic", "true");
   el.classList.remove("hidden");
   clearTimeout(window.toastTimer);
   window.toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
@@ -83,7 +104,8 @@ async function init() {
     renderLogin();
   } else {
     currentUser = session.user;
-    renderShell();
+    if (session.policy_accepted) renderShell();
+    else renderPolicyAgreement();
   }
 }
 
@@ -94,13 +116,14 @@ function renderLogin() {
       <h1>Welcome back</h1><p>Sign in to the attendance system</p>
       <form id="loginForm">
         <label>Username or student ID<input name="username" autocomplete="username" required></label>
-        <div class="password-group"><label for="loginPassword">Password</label><div class="password-field">
+        <div class="password-group"><label class="required-field" for="loginPassword">Password</label><div class="password-field">
           <input id="loginPassword" name="password" type="password" autocomplete="current-password" required>
           <button class="password-toggle" type="button" data-password-toggle="loginPassword" aria-controls="loginPassword" aria-label="Show password" aria-pressed="false">Show</button>
         </div></div>
         <button class="primary" type="submit">Sign in</button>
       </form>
       <p class="signup-prompt">New student or instructor? <button id="signupButton" class="text-button" type="button">Create an account</button></p>
+      <p class="legal-links"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></p>
     </section>
   </main>`;
   bindPasswordToggles();
@@ -112,11 +135,56 @@ function renderLogin() {
       const data = await api("/api/login", { method: "POST", body: JSON.stringify({ username: d.get("username"), password: d.get("password") }) });
       currentUser = data.user;
       page = "Dashboard";
-      renderShell();
+      if (data.policy_accepted) {
+        renderShell();
+        toast("Signed in successfully", "success");
+      } else {
+        renderPolicyAgreement();
+      }
     } catch (error) {
       toast(error.message);
     }
   });
+}
+
+function renderPolicyAgreement() {
+  app.innerHTML = `<main class="login-page">
+    <section class="login-card">
+      <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
+      <h1>Review our policies</h1>
+      <p>Before using PUPScan, review and agree to the Data Policy and Terms and Conditions.</p>
+      <p class="legal-links"><a href="/data-policy" target="_blank" rel="noopener">Read Data Policy</a><a href="/terms" target="_blank" rel="noopener">Read Terms and Conditions</a></p>
+      <form id="legalAgreementForm">
+        <label class="legal-agreement"><input id="agreeToPolicy" name="agree_to_policy" type="checkbox" required><span>I have read and agree to the Data Policy and Terms and Conditions.</span></label>
+        <button class="primary" type="submit">Agree and continue</button>
+        <button id="policyLogout" class="secondary" type="button">Sign out</button>
+      </form>
+    </section>
+  </main>`;
+  document.querySelector("#legalAgreementForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const agreeToPolicy = document.querySelector("#agreeToPolicy").checked;
+    try {
+      await api("/api/legal-consent", {
+        method: "POST",
+        body: JSON.stringify({ agree_to_policy: agreeToPolicy }),
+      });
+      renderShell();
+      toast("Agreement saved. Welcome to PUPScan.", "success");
+    } catch (error) {
+      toast(error.message);
+    }
+  });
+  document.querySelector("#policyLogout").onclick = async () => {
+    try {
+      await api("/api/logout", { method: "POST", body: "{}" });
+      currentUser = null;
+      renderLogin();
+      toast("Signed out successfully", "success");
+    } catch (error) {
+      toast(error.message);
+    }
+  };
 }
 
 function renderSignup() {
@@ -130,14 +198,16 @@ function renderSignup() {
         <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="80" required></label>
         <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
         <label id="studentIdField">Student ID<input name="student_id" id="signupStudentId" maxlength="30" required></label>
-        <div class="password-group"><label for="signupPassword">Password</label><div class="password-field">
+        <div class="password-group"><label class="required-field" for="signupPassword">Password</label><div class="password-field">
           <input id="signupPassword" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
           <button class="password-toggle" type="button" data-password-toggle="signupPassword" aria-controls="signupPassword" aria-label="Show password" aria-pressed="false">Show</button>
         </div></div>
-        <div class="password-group"><label for="signupConfirmPassword">Confirm password</label><div class="password-field">
+        <div class="password-group"><label class="required-field" for="signupConfirmPassword">Confirm password</label><div class="password-field">
           <input id="signupConfirmPassword" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
           <button class="password-toggle" type="button" data-password-toggle="signupConfirmPassword" aria-controls="signupConfirmPassword" aria-label="Show password" aria-pressed="false">Show</button>
         </div></div>
+        <label class="legal-agreement"><input id="agreeToPolicy" name="agree_to_policy" type="checkbox" required><span>I have read and agree to the Data Policy and Terms and Conditions.</span></label>
+        <p class="legal-links"><a href="/data-policy" target="_blank" rel="noopener">Read Data Policy</a><a href="/terms" target="_blank" rel="noopener">Read Terms and Conditions</a></p>
         <button class="primary" type="submit">Create account</button>
       </form>
       <p class="signup-prompt">Already registered? <button id="backToLogin" class="text-button" type="button">Sign in</button></p>
@@ -156,6 +226,7 @@ function renderSignup() {
   document.querySelector("#signupForm").addEventListener("submit",async event=>{
     event.preventDefault();
     const data=Object.fromEntries(new FormData(event.currentTarget));
+    data.agree_to_policy=document.querySelector("#agreeToPolicy").checked;
     if(data.password!==data.confirm_password){
       toast("Passwords do not match");
       return;
@@ -165,8 +236,12 @@ function renderSignup() {
       const result=await api("/api/signup",{method:"POST",body:JSON.stringify(data)});
       currentUser=result.user;
       page="Dashboard";
-      renderShell();
-      toast("Account created. Welcome to PUPScan.");
+      if (result.policy_accepted) {
+        renderShell();
+        toast("Account created. Welcome to PUPScan.", "success");
+      } else {
+        renderPolicyAgreement();
+      }
     } catch(error) {
       toast(error.message);
     }
@@ -174,27 +249,29 @@ function renderSignup() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log"],
-  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
-  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log", "Edit Profile"],
+  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log", "Edit Profile"],
+  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log", "Edit Profile"]
 };
 
 function renderShell() {
   const nav = navByRole[currentUser.role].map(name =>
-    `<button class="nav-item ${page === name ? "active" : ""}" data-page="${esc(name)}"><span>${navIcon(name)}</span>${esc(name)}</button>`
+    `<button class="nav-item ${page === name ? "active" : ""}" data-page="${esc(name)}">${esc(name)}</button>`
   ).join("");
   app.innerHTML = `<div class="app-shell">
-    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav></aside>
+    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><div class="topbar-title">${esc(page)}</div>${currentUser.role !== "Student" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
+  loadProfileAvatar();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
   document.querySelector("#logoutButton").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
     currentUser = null;
     renderLogin();
+    toast("Signed out successfully", "success");
   };
   document.querySelector("#menuButton").onclick = event => {
     const button = event.currentTarget;
@@ -206,13 +283,13 @@ function renderShell() {
   navigate(page);
 }
 
-function navIcon(name) {
-  return ({Dashboard:"◫", Students:"♙", Instructors:"♙", Classes:"▤", Reports:"▥", "Activity Log":"◷",
-    "My Classes":"▤", "Attendance Sessions":"◉", "Live Attendance":"▦", Feedback:"☆",
-    "Scan Attendance":"▦", "My Attendance":"☷", Notifications:"!"}[name] || "•");
-}
 function initials(name) {
   return name.split(/\s+/).map(x => x[0]).slice(0, 2).join("").toUpperCase();
+}
+function localDateValue() {
+  const now=new Date();
+  now.setMinutes(now.getMinutes()-now.getTimezoneOffset());
+  return now.toISOString().slice(0,10);
 }
 function subjectInitials(name) {
   const words = String(name || "").match(/[A-Za-z0-9]+/g) || [];
@@ -238,6 +315,7 @@ function navigate(name) {
   if (!main) return;
   main.innerHTML = `<div class="loading">Loading…</div>`;
   if (name === "Dashboard") renderDashboard(main);
+  else if (name === "Edit Profile") renderProfile(main);
   else if (name === "Students" || name === "Instructors") renderUsers(main, name === "Students" ? "Student" : "Instructor");
   else if (name === "Classes" || name === "My Classes") renderClasses(main);
   else if (name === "Monitoring" && currentUser.role === "Administrator") renderAdminMonitoring(main);
@@ -259,32 +337,204 @@ function navigate(name) {
   }
 }
 
+async function loadProfileAvatar() {
+  try {
+    const profile = await api("/api/profile", { method: "GET" });
+    const avatar = document.querySelector(".user-menu .avatar");
+    if (!avatar) return;
+    avatar.replaceChildren();
+    if (profile.profile_picture_url) {
+      const image = document.createElement("img");
+      image.src = `${profile.profile_picture_url}?v=${Date.now()}`;
+      image.alt = `${currentUser.name}'s profile picture`;
+      avatar.append(image);
+      avatar.classList.add("avatar-photo");
+    } else {
+      avatar.textContent = initials(currentUser.name);
+      avatar.classList.remove("avatar-photo");
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 async function renderDashboard(main) {
   dashboardData = await api("/api/dashboard", { method: "GET" });
   if (currentUser.role === "Administrator") {
-    main.innerHTML = `<div class="stats-grid">
-      ${stat("Total students", dashboardData.students)}${stat("Instructors", dashboardData.instructors)}
-      ${stat("Classes", dashboardData.classes)}${stat("Sessions", dashboardData.sessions)}
-      </div><section class="panel"><div class="panel-head"><h2>Recent system activity</h2><button class="secondary" data-go="Activity Log">View all</button></div>
-      ${dashboardData.activity.length ? `<div class="activity-list">${dashboardData.activity.map(x =>
-        `<div class="activity-row"><span>◷</span><div><strong>${esc(x.action.replaceAll("_"," "))}</strong><small>${esc(x.details)} · ${esc(new Date(x.time).toLocaleString())}</small></div></div>`).join("")}</div>` :
-        `<p class="muted">No activity yet.</p>`}</section>`;
+    main.innerHTML = `${dashboardHero(
+      `Welcome, ${currentUser.name}`,
+      "Keep the attendance prototype moving: manage accounts and classes, follow live sessions, and review student COR uploads.",
+      [["Students & CORs", "Students"], ["Monitor sessions", "Monitoring"]],
+    )}
+      <div class="stats-grid">
+        ${stat("Active students", dashboardData.students)}
+        ${stat("Instructors", dashboardData.instructors)}
+        ${stat("CORs uploaded", dashboardData.cor_uploaded_students)}
+        ${stat("Classes", dashboardData.classes)}
+        ${stat("Sessions", dashboardData.sessions)}
+      </div>
+      <div class="dashboard-grid">
+        <section class="panel"><div class="panel-head"><h2>Recent system activity</h2><button class="secondary" data-go="Activity Log">View all</button></div>
+        ${dashboardData.activity.length ? `<div class="activity-list">${dashboardData.activity.map(x =>
+          `<div class="activity-row"><span>◷</span><div><strong>${esc(x.action.replaceAll("_"," "))}</strong><small>${esc(x.details)} · ${esc(new Date(x.time).toLocaleString())}</small></div></div>`).join("")}</div>` :
+          `<p class="muted">No activity yet. Account and attendance events will appear here.</p>`}</section>
+        <section class="panel dashboard-note"><h2>Prototype verification</h2>
+          <p>Student profiles are marked verified when a COR is uploaded. This is an upload-based indicator only; administrator review is not implemented yet.</p>
+          <button class="secondary" data-go="Students">Open student list</button></section>
+      </div>`;
   } else if (currentUser.role === "Instructor") {
-    main.innerHTML = `<div class="stats-grid">${stat("Assigned classes", dashboardData.classes.length)}
-      ${stat("Active sessions", dashboardData.active_sessions)}
-      ${stat("Enrolled students", dashboardData.classes.reduce((n,c)=>n+c.students,0))}
-      ${stat("Recent records", dashboardData.recent.length)}</div>
-      <section class="panel"><div class="panel-head"><h2>Assigned classes</h2><button class="secondary" data-go="My Classes">View all</button></div>
-      ${dashboardData.classes.length ? dashboardData.classes.map(c => `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${c.students} students</small></div></div>`).join("") : `<p class="muted">No classes assigned.</p>`}</section>
-      <section class="panel"><h2>Recent attendance</h2>${table(["Student","Class","Status","Time"], dashboardData.recent.map(r => [r.student,r.class,r.status,new Date(r.time).toLocaleString()]))}</section>`;
+    main.innerHTML = `${dashboardHero(
+      `Welcome, ${currentUser.name}`,
+      "Your instructor workspace brings classes, live attendance, and the latest submissions together.",
+      [["My classes", "My Classes"], ["Start a session", "Attendance Sessions"]],
+    )}
+      <div class="stats-grid">${stat("Assigned classes", dashboardData.classes.length)}
+        ${stat("Active sessions", dashboardData.active_sessions)}
+        ${stat("Enrolled students", dashboardData.classes.reduce((n,c)=>n+c.students,0))}
+        ${stat("Recent records", dashboardData.recent.length)}</div>
+      <div class="dashboard-grid">
+        <section class="panel"><div class="panel-head"><h2>Assigned classes</h2><button class="secondary" data-go="My Classes">View all</button></div>
+        ${dashboardData.classes.length ? dashboardData.classes.map(c => `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${c.students} students</small></div></div>`).join("") : `<p class="muted">No classes assigned yet. Create a class to begin.</p>`}</section>
+        <section class="panel"><h2>Recent attendance</h2>${table(["Student","Class","Status","Time"], dashboardData.recent.map(r => [r.student,r.class,r.status,new Date(r.time).toLocaleString()]))}</section>
+      </div>
+      <section class="dashboard-note"><strong>Session tip</strong><span>Sessions remain open until you end them. Check the live monitor for new records and reviews.</span></section>`;
   } else {
-    main.innerHTML = `<div class="stats-grid">${stat("Attendance", dashboardData.percentage+"%")}
-      ${stat("Present", dashboardData.present)}${stat("Late", dashboardData.late)}${stat("Absent", dashboardData.absent)}</div>
-      <div class="dashboard-grid"><section class="panel"><h2>Enrolled subjects</h2>${dashboardData.classes.length ? dashboardData.classes.map(c =>
-        `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${esc(c.instructor)}</small></div></div>`).join("") : `<p class="muted">No enrolled classes.</p>`}</section>
-      <section class="panel"><h2>Recent attendance</h2>${table(["Class","Status","Recorded"], dashboardData.records.map(r => [r.class,r.status,new Date(r.time).toLocaleString()]))}</section></div>`;
+    const verified = dashboardData.cor_uploaded;
+    main.innerHTML = `${dashboardHero(
+      `Welcome, ${currentUser.name}`,
+      "Keep your semester on track: check your attendance, revisit class activity, and make sure your profile is ready for check-in.",
+      [["Scan attendance", "Scan Attendance"], ["Edit profile", "Edit Profile"]],
+      verified
+        ? `<span class="chip green">Verified · COR uploaded</span>`
+        : `<span class="chip amber">Not verified · upload COR</span>`,
+    )}
+      <div class="stats-grid">${stat("Attendance", dashboardData.percentage+"%")}
+        ${stat("Present", dashboardData.present)}${stat("Late", dashboardData.late)}
+        ${stat("Absent", dashboardData.absent)}</div>
+      <p class="dashboard-caption">Attendance percentage is based on recorded Present, Late, and Absent entries. Pending reviews are not included.</p>
+      <div class="dashboard-grid">
+        <section class="panel"><div class="panel-head"><h2>Enrolled subjects</h2><button class="secondary" data-go="My Classes">View classes</button></div>
+        ${dashboardData.classes.length ? dashboardData.classes.map(c =>
+          `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${esc(c.instructor)}</small></div></div>`).join("") : `<p class="muted">No enrolled classes yet. Check with your instructor about enrollment.</p>`}</section>
+        <section class="panel"><div class="panel-head"><h2>Recent attendance</h2><button class="secondary" data-go="My Attendance">View history</button></div>
+        ${table(["Class","Status","Recorded"], dashboardData.records.map(r => [r.class,r.status,new Date(r.time).toLocaleString()]))}</section>
+      </div>
+      <section class="dashboard-note"><strong>${verified ? "Prototype verification status" : "Complete your profile"}</strong>
+        <span>${verified
+          ? "Your profile is marked verified because a COR is on file. This is not an administrator review."
+          : "Upload your certificate of registration in Edit Profile to receive the prototype's upload-based verified indicator."}</span>
+        <button class="secondary" data-go="Edit Profile">Open profile</button></section>`;
   }
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
+}
+
+function dashboardHero(title, description, actions, badge = "") {
+  return `<section class="dashboard-hero">
+    <div><span class="hero-eyebrow">PUPScan overview</span><h1>${esc(title)}</h1>
+      <p>${esc(description)}</p>${badge ? `<div class="hero-badge">${badge}</div>` : ""}</div>
+    <div class="hero-actions">${actions.map(([label, target]) =>
+      `<button class="secondary" data-go="${esc(target)}">${esc(label)}</button>`).join("")}</div>
+  </section>`;
+}
+
+async function renderProfile(main) {
+  const profile = await api("/api/profile", { method: "GET" });
+  const photoPreview = profile.profile_picture_url
+    ? `<img src="${esc(profile.profile_picture_url)}?v=${Date.now()}" alt="Your profile picture">`
+    : `<span>${esc(initials(profile.name))}</span>`;
+  const verification = profile.role === "Student"
+    ? `<section class="profile-verification">
+        <div><span class="hero-eyebrow">Student status</span><h2>${profile.cor_uploaded ? "Verified · COR uploaded" : "Not verified yet"}</h2>
+        <p>${profile.cor_uploaded
+          ? "A certificate is on file. This prototype status is based on upload only; an administrator has not reviewed it."
+          : "Upload your certificate of registration to receive the prototype's upload-based verified indicator."}</p>
+        ${profile.cor_uploaded_at ? `<small>Uploaded ${esc(new Date(profile.cor_uploaded_at).toLocaleString())}</small>` : ""}</div>
+        <span class="chip ${profile.cor_uploaded ? "green" : "amber"}">${profile.cor_uploaded ? "Verified" : "Not verified"}</span>
+      </section>
+      <section class="panel"><h2>Certificate of registration</h2>
+        <p class="muted">Upload a PDF, JPEG, or PNG file (5 MB maximum). A new upload replaces the previous certificate.</p>
+        <form id="corUploadForm" class="upload-form">
+          <label>Choose certificate<input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required></label>
+          <button class="primary" type="submit">${profile.cor_uploaded ? "Replace certificate" : "Upload certificate"}</button>
+        </form>
+      </section>`
+    : "";
+  main.innerHTML = `<section class="dashboard-hero profile-hero">
+      <div class="profile-photo">${photoPreview}</div>
+      <div class="profile-hero-copy"><span class="hero-eyebrow">${esc(profile.role)} profile</span>
+        <h1>${esc(profile.name)}</h1><p>Update your account sign-in details and profile picture here.</p></div>
+    </section>
+    <div class="profile-grid">
+      <section class="panel"><h2>Account details</h2>
+        <form id="profileCredentialsForm">
+          <label>Username<input name="username" value="${esc(profile.username)}" minlength="3" maxlength="80" required></label>
+          <div class="password-group"><label class="required-field" for="profileCurrentPassword">Current password</label>
+            <div class="password-field"><input id="profileCurrentPassword" name="current_password" type="password" autocomplete="current-password" required>
+              <button class="password-toggle" type="button" data-password-toggle="profileCurrentPassword" aria-controls="profileCurrentPassword" aria-label="Show password" aria-pressed="false">Show</button></div></div>
+          <div class="password-group"><label for="profileNewPassword">New password <span class="field-optional">Optional</span></label>
+            <div class="password-field"><input id="profileNewPassword" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Leave blank to keep your password">
+              <button class="password-toggle" type="button" data-password-toggle="profileNewPassword" aria-controls="profileNewPassword" aria-label="Show password" aria-pressed="false">Show</button></div></div>
+          <div class="password-group"><label for="profileConfirmPassword">Confirm new password <span class="field-optional">Required with a new password</span></label>
+            <div class="password-field"><input id="profileConfirmPassword" name="confirm_new_password" type="password" autocomplete="new-password" minlength="8" maxlength="128">
+              <button class="password-toggle" type="button" data-password-toggle="profileConfirmPassword" aria-controls="profileConfirmPassword" aria-label="Show password" aria-pressed="false">Show</button></div></div>
+          <p class="muted">Confirm changes with your current password. New passwords must be at least 8 characters.</p>
+          <button class="primary" type="submit">Save account changes</button>
+        </form>
+      </section>
+      <section class="panel"><h2>Profile picture</h2>
+        <p class="muted">Choose a JPEG or PNG image, up to 5 MB. Images are resized and stored with your profile.</p>
+        <form id="photoUploadForm" class="upload-form">
+          <label>Choose picture<input name="file" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" required></label>
+          <button class="primary" type="submit">${profile.profile_picture_url ? "Replace picture" : "Upload picture"}</button>
+        </form>
+      </section>
+    </div>
+    ${verification}`;
+  bindPasswordToggles();
+  const newPasswordInput = document.querySelector("#profileNewPassword");
+  const confirmPasswordInput = document.querySelector("#profileConfirmPassword");
+  newPasswordInput.oninput = () => {
+    confirmPasswordInput.required = Boolean(newPasswordInput.value);
+  };
+  newPasswordInput.oninput();
+  document.querySelector("#profileCredentialsForm").onsubmit = async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (data.new_password && data.new_password !== data.confirm_new_password) {
+      toast("New passwords do not match");
+      return;
+    }
+    delete data.confirm_new_password;
+    try {
+      await api("/api/profile", { method: "PUT", body: JSON.stringify(data) });
+      toast("Profile updated successfully", "success");
+      await renderProfile(main);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  document.querySelector("#photoUploadForm").onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await uploadForm("/api/profile/photo", event.currentTarget);
+      toast("Profile picture updated", "success");
+      await loadProfileAvatar();
+      await renderProfile(main);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  const corForm = document.querySelector("#corUploadForm");
+  if (corForm) corForm.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await uploadForm("/api/profile/cor", event.currentTarget);
+      toast("Certificate uploaded; prototype status is verified", "success");
+      await renderProfile(main);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
 }
 
 async function renderActivityLog(main, pageNumber=1) {
@@ -318,18 +568,21 @@ function attendanceStatusChip(status) {
   const tone = status === "Present" ? "green" : status === "Late" || status === "Pending review" ? "amber" : "red";
   return `<span class="chip ${tone}">${esc(status)}</span>`;
 }
-function liveRecordsMarkup(records) {
+function liveRecordsMarkup(records, selectedIds = new Set()) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
-  return `<div class="table-wrap"><table><thead><tr><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
+  return `<div class="table-wrap"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
     ${records.map(r => {
       const location = r.location;
       const distance = location && location.distance_meters != null
         ? `${location.distance_meters} m / ±${location.accuracy_meters} m` : "Not available";
+      const selection = r.status === "Pending review"
+        ? `<input class="review-select" type="checkbox" data-review-select="${r.id}" aria-label="Select ${esc(r.student)} for batch approval" ${selectedIds.has(r.id) ? "checked" : ""}>`
+        : "—";
       const actions = r.status === "Pending review"
         ? `<div class="session-actions"><button class="primary" data-review="allow" data-record="${r.id}">Allow</button><button class="danger" data-review="deny" data-record="${r.id}">Deny</button></div>`
         : location && location.decision ? esc(location.decision === "allow" ? "Allowed" : "Denied") : "Not reviewed";
-      return `<tr><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+      return `<tr><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
     }).join("")}</tbody></table></div>`;
 }
 
@@ -339,17 +592,28 @@ async function renderUsers(main, role) {
     <div class="toolbar"><input id="userSearch" class="field" placeholder="Search name, username, or ID"></div>
     <div id="userTable"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
-      <label>Name<input name="name" required></label><label>Username<input name="username" required></label>
-      <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>${role==="Student"?'<label>Student ID<input name="student_id"></label>':""}
+      <label>Name<input name="name" maxlength="120" required></label><label>Username<input name="username" minlength="3" maxlength="80" required></label>
+      <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>${role==="Student"?'<label>Student ID<input name="student_id" maxlength="30" required></label>':""}
       <label>Temporary password<input name="password" type="password" minlength="8" required></label>
       <input type="hidden" name="role" value="${role}"><div class="form-actions"><button type="button" id="cancelUser" class="secondary">Cancel</button><button class="primary" type="submit">Create account</button></div></form></dialog>`;
   const userTable=document.querySelector("#userTable");
   function drawUsers(rows) {
-    userTable.innerHTML=table(["Name","Username","ID","Status","Action"],rows.map(u=>[
-      u.name,u.username,u.student_id||"Not assigned",u.active?"Active":"Inactive",""
-    ]));
+    const headers = role === "Student"
+      ? ["Name", "Username", "Student ID", "COR", "Status", "Action"]
+      : ["Name", "Username", "ID", "Status", "Action"];
+    userTable.innerHTML=table(headers,rows.map(u=>role==="Student"
+      ? [u.name,u.username,u.student_id||"Not assigned",u.cor_uploaded?"Uploaded":"Not uploaded",u.active?"Active":"Inactive",""]
+      : [u.name,u.username,u.student_id||"Not assigned",u.active?"Active":"Inactive",""]));
     userTable.querySelectorAll("tbody tr").forEach((row,index)=>{
       const user=rows[index];
+      if(role==="Student"&&user.cor_uploaded){
+        const download=document.createElement("a");
+        download.className="text-button";
+        download.href=`/api/users/${user.id}/cor`;
+        download.textContent="Download";
+        download.setAttribute("aria-label",`Download ${user.name}'s certificate of registration`);
+        row.cells[3].append(document.createTextNode(" · "),download);
+      }
       const button=document.createElement("button");
       button.type="button";
       button.className="text-button";
@@ -365,7 +629,7 @@ async function renderUsers(main, role) {
   document.querySelector("#cancelUser").onclick = () => dialog.close();
   document.querySelector("#userForm").onsubmit = async event => {
     event.preventDefault(); const d = Object.fromEntries(new FormData(event.currentTarget));
-    try { await api("/api/users",{method:"POST",body:JSON.stringify(d)}); dialog.close(); toast(`${role} account created`); renderUsers(main,role); } catch(e){toast(e.message);}
+    try { await api("/api/users",{method:"POST",body:JSON.stringify(d)}); dialog.close(); toast(`${role} account created`, "success"); renderUsers(main,role); } catch(e){toast(e.message);}
   };
   userTable.addEventListener("click", async event => {
     const b=event.target.closest("[data-toggle]");
@@ -373,6 +637,7 @@ async function renderUsers(main, role) {
     const active = b.dataset.active !== "true";
     try {
       await api(`/api/users/${b.dataset.toggle}`, { method:"PUT", body:JSON.stringify({active}) });
+      toast(active ? "Account activated" : "Account deactivated", "success");
       renderUsers(main,role);
     } catch(error) {
       toast(error.message);
@@ -501,7 +766,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
         button.disabled = true;
         try {
           await api(`/api/classes/${button.dataset.join}/join`, { method: "POST", body: "{}" });
-          toast("Enrollment request sent for instructor approval");
+          toast("Enrollment request sent for instructor approval", "info");
           renderClasses(main);
         } catch (error) {
           toast(error.message);
@@ -526,7 +791,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
           await api(`/api/classes/${button.dataset.enroll}/enroll`, {
             method: "POST", body: JSON.stringify({ student_id: studentId }),
           });
-          toast("Student enrolled");
+          toast("Student enrolled", "success");
           renderClasses(main);
         } catch (error) {
           toast(error.message);
@@ -591,9 +856,9 @@ async function renderClasses(main) {
       <label>Subject/course name<input name="name" maxlength="120" required></label>
       <label>Section<input name="section" maxlength="40" required></label>
       <label>Year level<select name="year_level" required><option value="">Select year level</option>${yearOptions}</select></label>
-      <label>Room<input name="room" maxlength="60"></label>
-      <label>Schedule<input name="schedule" maxlength="120" placeholder="e.g. Mon & Wed · 10:00 AM"></label>
-      ${isAdministrator ? `<label>Instructor<select name="instructor_id"><option value="">Unassigned</option>${users.map(user => `<option value="${user.id}">${esc(user.name)}</option>`).join("")}</select></label>` : ""}
+      <label>Room <span class="field-optional">Optional</span><input name="room" maxlength="60"></label>
+      <label>Schedule <span class="field-optional">Optional</span><input name="schedule" maxlength="120" placeholder="e.g. Mon & Wed · 10:00 AM"></label>
+      ${isAdministrator ? `<label>Instructor<select name="instructor_id" required><option value="">Select an instructor</option>${users.map(user => `<option value="${user.id}">${esc(user.name)}</option>`).join("")}</select></label>` : ""}
       <div class="form-actions"><button type="button" id="cancelClass" class="secondary">Cancel</button><button class="primary">Create class</button></div>
     </form></dialog>
     <dialog id="enrollmentRequestsDialog" aria-labelledby="enrollmentRequestsTitle">
@@ -610,7 +875,7 @@ async function renderClasses(main) {
     try {
       await api("/api/classes", { method: "POST", body: JSON.stringify(data) });
       document.querySelector("#classDialog").close();
-      toast("Class created");
+      toast("Class created", "success");
       renderClasses(main);
     } catch (error) {
       toast(error.message);
@@ -626,7 +891,10 @@ async function renderClasses(main) {
         method: "PUT", body: JSON.stringify({ decision }),
       });
       document.querySelector("#enrollmentRequestsDialog").close();
-      toast(decision === "approve" ? "Enrollment request approved" : "Enrollment request rejected");
+      toast(
+        decision === "approve" ? "Enrollment request approved" : "Enrollment request rejected",
+        decision === "approve" ? "success" : "info",
+      );
       renderClasses(main);
     } catch (error) {
       toast(error.message);
@@ -656,30 +924,28 @@ async function renderSessions(main, liveOnly=false) {
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Create session</button>':""}</div>
     ${visible.length ? visible.map(s=>`<article class="session-row"><div><strong>${esc(s.title)}</strong><small>${esc(s.class)} · ${esc(s.section)} · ${esc(s.session_date)} · ${esc(s.status)}</small></div>
       ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<span class="chip">${esc(s.status)}</span>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
-    ${currentUser.role==="Instructor"?`<dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
-      <label>Session title<input name="title" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label><label>Start time<input name="start_time" type="datetime-local" required></label></div>
-      <div class="form-grid"><label>Duration (minutes)<input name="duration_minutes" type="number" min="5" max="480" value="60" required></label><label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label></div>
+    ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
+      <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
+      <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label></div>
       <div class="form-actions"><button type="button" id="cancelSession" class="secondary">Cancel</button><button class="primary">Create draft</button></div></form></dialog>`:""}`;
   const dialog=document.querySelector("#sessionDialog");
   if(dialog){
     const dateInput=document.querySelector('[name="session_date"]');
-    dateInput.value=new Date().toISOString().slice(0,10);
-    const timeInput=document.querySelector('[name="start_time"]');
-    const now=new Date();now.setSeconds(0,0);timeInput.value=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,16);
+    dateInput.value=localDateValue();
     document.querySelector("#createSession").onclick=()=>dialog.showModal();
     document.querySelector("#cancelSession").onclick=()=>dialog.close();
     document.querySelector("#sessionForm").onsubmit=async event=>{
-      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.duration_minutes=Number(d.duration_minutes);d.late_threshold_minutes=Number(d.late_threshold_minutes);
-      try{await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Draft session created");renderSessions(main,liveOnly);}catch(e){toast(e.message);}
+      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);
+      try{await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Draft session created", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}
     };
   }
   document.querySelectorAll("[data-start]").forEach(b=>b.onclick=async()=>{
     const s=sessions.find(x=>x.id===Number(b.dataset.start));
     if(!confirm(`Start "${s.title}" now? The QR token will become active immediately.`))return;
-    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started");renderLiveMonitor(main,Number(b.dataset.start),data.qr);}catch(e){toast(e.message);}
+    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data.qr);}catch(e){toast(e.message);}
   });
   document.querySelectorAll("[data-monitor]").forEach(b=>b.onclick=()=>renderLiveMonitor(main,Number(b.dataset.monitor)));
-  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session?"))return;try{await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});toast("Session ended");renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
+  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session?"))return;try{await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});toast("Session ended", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
 async function renderLiveMonitor(main, sessionId, qrData) {
@@ -688,15 +954,41 @@ async function renderLiveMonitor(main, sessionId, qrData) {
   if(!qrData&&s.status==="active"){
     try{const data=await api(`/api/sessions/${sessionId}/start`,{method:"POST",body:"{}"});if(data.qr)qrData=data.qr;}catch(e){}
   }
+  const selectedRecordIds = new Set();
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
     ${qrData?`<img class="session-qr" src="${qrData}" alt="Session QR code">`:"<p class=\"muted\">QR is available while the session is active.</p>"}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
-    <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Allow records you verify; deny the others.</p><div id="liveRecords">${liveRecordsMarkup(s.records)}</div></section></div>
+    <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
+      <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
+      <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds)}</div></section></div>
     <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only; this does not mark attendance. Avoid using if you are sensitive to flashing lights.</p>
       <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="2" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="400" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
       <div class="session-actions"><button id="startPulse" class="primary">Start synchronization</button><button id="stopPulse" class="secondary">Stop</button></div><p id="pulseStatus" class="muted">Disconnected</p></section>`;
-  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session?")){await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast("Session ended");navigate("Attendance Sessions");}};
-  document.querySelector("#liveRecords").onclick=async event=>{
+  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session?")){await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast("Session ended", "success");navigate("Attendance Sessions");}};
+  const liveRecords=document.querySelector("#liveRecords");
+  const allowSelectedButton=document.querySelector("#allowSelectedRecords");
+  const selectionCount=document.querySelector("#bulkSelectionCount");
+  function setLiveRecords(records) {
+    const pendingIds = new Set(
+      records.filter(record=>record.status==="Pending review").map(record=>record.id)
+    );
+    for (const id of selectedRecordIds) {
+      if (!pendingIds.has(id)) selectedRecordIds.delete(id);
+    }
+    liveRecords.innerHTML=liveRecordsMarkup(records,selectedRecordIds);
+    selectionCount.textContent=`${selectedRecordIds.size} selected`;
+    allowSelectedButton.disabled=selectedRecordIds.size===0;
+  }
+  liveRecords.addEventListener("change",event=>{
+    const checkbox=event.target.closest("[data-review-select]");
+    if(!checkbox)return;
+    const recordId=Number(checkbox.dataset.reviewSelect);
+    if(checkbox.checked)selectedRecordIds.add(recordId);
+    else selectedRecordIds.delete(recordId);
+    selectionCount.textContent=`${selectedRecordIds.size} selected`;
+    allowSelectedButton.disabled=selectedRecordIds.size===0;
+  });
+  liveRecords.onclick=async event=>{
     const button=event.target.closest("[data-review]");
     if(!button)return;
     const decision=button.dataset.review;
@@ -707,9 +999,28 @@ async function renderLiveMonitor(main, sessionId, qrData) {
       await api(`/api/attendance/${button.dataset.record}/review`,{method:"POST",body:JSON.stringify({decision})});
       const fresh=await api("/api/sessions",{method:"GET"});
       const item=fresh.find(x=>x.id===sessionId);
-      document.querySelector("#liveRecords").innerHTML=liveRecordsMarkup(item.records);
-      toast(`Attendance ${decision==="allow"?"approved":"denied"}`);
+      setLiveRecords(item.records);
+      toast(`Attendance ${decision==="allow"?"approved":"denied"}`, decision === "allow" ? "success" : "info");
     } catch(e) { button.disabled=false; toast(e.message); }
+  };
+  allowSelectedButton.onclick=async()=>{
+    const recordIds=[...selectedRecordIds];
+    if(!recordIds.length)return;
+    if(!confirm(`Allow ${recordIds.length} selected attendance record${recordIds.length===1?"":"s"}?`))return;
+    allowSelectedButton.disabled=true;
+    try {
+      const result=await api("/api/attendance/review-batch",{
+        method:"POST",body:JSON.stringify({record_ids:recordIds}),
+      });
+      selectedRecordIds.clear();
+      const fresh=await api("/api/sessions",{method:"GET"});
+      const item=fresh.find(x=>x.id===sessionId);
+      setLiveRecords(item.records);
+      toast(`${result.updated} attendance record${result.updated===1?"":"s"} approved`, "success");
+    } catch(error) {
+      allowSelectedButton.disabled=selectedRecordIds.size===0;
+      toast(error.message);
+    }
   };
   const pulseStatus=document.querySelector("#pulseStatus");
   const startPulse=document.querySelector("#startPulse");
@@ -751,7 +1062,7 @@ async function renderLiveMonitor(main, sessionId, qrData) {
   }).catch(error=>{
     if(pulseStatus.isConnected)pulseStatus.textContent=`Synchronization controls unavailable: ${error.message}`;
   });
-  setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){const old=document.querySelector("#liveRecords");if(old)old.innerHTML=liveRecordsMarkup(item.records);}},3000);
+  setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){setLiveRecords(item.records);}},3000);
 }
 
 function getAttendanceLocation() {
@@ -768,7 +1079,37 @@ function getAttendanceLocation() {
 }
 
 function renderScanner(main) {
-  main.innerHTML=`<div class="scanner-layout"><section class="panel scanner-card"><h2>Scan attendance QR</h2><p class="muted">Allow camera access, then point the camera at the QR code displayed by your instructor. Your location is requested for this scan; only its distance and accuracy are saved. If location is unavailable or inconclusive, your instructor will review the attendance.</p><p id="pulseMessage" class="muted" role="status">Light sync connects when an active session is available. It may flash this screen; avoid using it if you are sensitive to flashing lights.</p><div id="qrReader"></div><p id="scanMessage" class="muted" role="status">Camera not started</p><button id="startScanner" class="primary">Start camera</button></section></div>`;
+  main.innerHTML=`<div class="scanner-experience">
+    <section class="scanner-intro">
+      <div class="scanner-intro-copy"><span class="hero-eyebrow">Student check-in</span>
+        <h1>Scan in, get back to class.</h1>
+        <p>Use your instructor’s active PUPScan code to record today’s attendance. The scan takes a moment; your instructor can review it if your location signal is unclear.</p></div>
+      <div class="scanner-steps">
+        <article class="scanner-step"><span>01</span><div><strong>Enable your camera</strong><p>Allow camera access, then point the camera at the QR code displayed by your instructor.</p></div></article>
+        <article class="scanner-step"><span>02</span><div><strong>Hold steady</strong><p>Keep the full QR code inside the frame until attendance is submitted.</p></div></article>
+      </div>
+    </section>
+    <div class="scanner-grid">
+      <section class="camera-panel">
+        <div class="camera-panel-head"><div><span class="hero-eyebrow">QR check-in</span><h2>Attendance scanner</h2></div><span class="chip">Camera off</span></div>
+        <div class="scanner-viewport"><div class="scanner-frame">
+          <div id="scannerPlaceholder" class="scanner-placeholder" aria-hidden="true"><span>QR</span><small>Your camera view will appear here</small></div>
+          <div id="qrReader"></div>
+        </div></div>
+        <button id="startScanner" class="primary scanner-start">Start camera</button>
+        <p id="scanMessage" class="scan-status" role="status">Camera not started. Start the camera when your instructor is ready.</p>
+      </section>
+      <aside class="scanner-info">
+        <section class="panel"><h2>Location check</h2>
+          <p>Your browser will ask for location after the QR is read. PUPScan saves the distance and accuracy—not your raw coordinates.</p>
+          <div class="scanner-info-note"><strong>Good to know</strong><span>If location is unavailable or inconclusive, your attendance goes to your instructor for review.</span></div>
+        </section>
+        <section class="panel pulse-info"><h2>Optional light sync</h2>
+          <p id="pulseMessage" class="muted" role="status">Light sync connects during an active session. It may flash your screen; avoid it if you are sensitive to flashing lights.</p>
+        </section>
+      </aside>
+    </div>
+  </div>`;
   let scanInProgress=false;
   document.querySelector("#startScanner").onclick=async event=>{
     const button=event.currentTarget;
@@ -810,6 +1151,7 @@ function renderScanner(main) {
           scanInProgress=false;
         }
       });
+      document.querySelector("#scannerPlaceholder").classList.add("hidden");
       message.textContent=`Camera ready${camera.label?`: ${camera.label}`:""}. Point it at the instructor’s active QR code.`;
       button.textContent="Camera started";
     } catch(e) {
@@ -872,16 +1214,100 @@ async function renderMyAttendance(main) {
   main.innerHTML=`<section class="panel"><div class="panel-head"><h2>My attendance history</h2><span class="chip">${esc(d.percentage+"% attendance")}</span></div>${table(["Class","Status","Recorded"],d.records.map(r=>[r.class,r.status,new Date(r.time).toLocaleString()]))}</section>`;
 }
 
-function renderReports(main) {
-  main.innerHTML=`<section class="panel"><div class="panel-head"><h2>Attendance reports</h2><a class="primary" href="/api/reports/csv">Download CSV</a></div>
-    <p class="muted">Authorized reporting includes daily, weekly, monthly, subject, section, and individual records. CSV export contains all records you are permitted to access.</p><button class="secondary" onclick="window.print()">Print report</button></section>`;
+async function renderReports(main) {
+  const [classes,sessions]=await Promise.all([
+    api("/api/classes",{method:"GET"}),
+    api("/api/sessions",{method:"GET"}),
+  ]);
+  main.innerHTML=`<section class="report-hero">
+      <span class="hero-eyebrow">Reporting workspace</span>
+      <h1>Build an attendance report</h1>
+      <p>Choose a subject and date to create a focused attendance export. Add an overview if you want to include context for the report.</p>
+    </section>
+    <div class="report-grid">
+      <section class="panel"><h2>Report details</h2>
+        <form id="reportForm" class="report-form">
+          <label>Subject name<select name="class_id" id="reportClass" required>
+            <option value="">Select a subject</option>
+            ${classes.map(course=>`<option value="${course.id}">${esc(course.name)} · ${esc(course.section)}</option>`).join("")}
+          </select></label>
+          <label>Date<input name="date" id="reportDate" type="date" value="${localDateValue()}" required></label>
+          <label>Overview <span class="field-optional">Optional</span><textarea name="overview" id="reportOverview" rows="4" maxlength="500" placeholder="Add a short note about this report"></textarea></label>
+          <div class="report-actions"><button class="primary" type="submit" ${classes.length?"":"disabled"}>Download filtered CSV</button><button class="secondary" id="printReport" type="button">Print overview</button></div>
+          ${classes.length?"":'<p class="muted">No subjects are available for your account.</p>'}
+        </form>
+      </section>
+      <section class="panel report-preview-panel"><div class="panel-head"><h2>Report overview</h2><span class="chip">Preview</span></div>
+        <div id="reportPreview" class="report-preview"><p class="muted">Choose a subject to preview the attendance summary.</p></div>
+      </section>
+    </div>`;
+  const form=document.querySelector("#reportForm");
+  const subjectSelect=document.querySelector("#reportClass");
+  const dateInput=document.querySelector("#reportDate");
+  const overviewInput=document.querySelector("#reportOverview");
+  const preview=document.querySelector("#reportPreview");
+  function updateReportPreview() {
+    const course=classes.find(item=>String(item.id)===subjectSelect.value);
+    if(!course) {
+      preview.innerHTML='<p class="muted">Choose a subject to preview the attendance summary.</p>';
+      return;
+    }
+    const reportSessions=sessions.filter(session=>
+      String(session.class_id)===subjectSelect.value&&session.session_date===dateInput.value
+    );
+    const records=reportSessions.flatMap(session=>session.records);
+    const counts={
+      Present:records.filter(record=>record.status==="Present").length,
+      Late:records.filter(record=>record.status==="Late").length,
+      Absent:records.filter(record=>record.status==="Absent").length,
+      "Pending review":records.filter(record=>record.status==="Pending review").length,
+    };
+    preview.innerHTML=`<div class="report-meta"><div><small>Subject</small><strong>${esc(course.name)} · ${esc(course.section)}</strong></div>
+      <div><small>Date</small><strong>${esc(dateInput.value?new Date(`${dateInput.value}T00:00:00`).toLocaleDateString():"Choose a date")}</strong></div>
+      ${overviewInput.value.trim()?`<div class="report-overview"><small>Overview</small><p>${esc(overviewInput.value.trim())}</p></div>`:""}
+      <div class="report-counts"><div><small>Sessions</small><strong>${reportSessions.length}</strong></div><div><small>Records</small><strong>${records.length}</strong></div>
+        <div><small>Present</small><strong>${counts.Present}</strong></div><div><small>Late</small><strong>${counts.Late}</strong></div>
+        <div><small>Absent</small><strong>${counts.Absent}</strong></div><div><small>Pending review</small><strong>${counts["Pending review"]}</strong></div></div>
+      ${reportSessions.length?"":'<p class="muted">No attendance sessions were found for this subject and date.</p>'}</div>`;
+  }
+  [subjectSelect,dateInput,overviewInput].forEach(control=>
+    control.addEventListener(control===overviewInput?"input":"change",updateReportPreview)
+  );
+  updateReportPreview();
+  document.querySelector("#printReport").onclick=()=>window.print();
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const data=Object.fromEntries(new FormData(form));
+    try {
+      const response=await fetch("/api/reports/csv",{
+        method:"POST",
+        headers:{"Content-Type":"application/json","X-CSRFToken":csrf},
+        body:JSON.stringify(data),
+      });
+      if(!response.ok) {
+        const error=await response.json().catch(()=>({}));
+        throw new Error(error.error||"Could not generate the report");
+      }
+      const fileUrl=window.URL.createObjectURL(await response.blob());
+      const download=document.createElement("a");
+      download.href=fileUrl;
+      download.download="pupscan-report.csv";
+      document.body.append(download);
+      download.click();
+      download.remove();
+      setTimeout(()=>window.URL.revokeObjectURL(fileUrl),1000);
+      toast("Attendance report downloaded","success");
+    } catch(error) {
+      toast(error.message);
+    }
+  };
 }
 
 async function renderFeedback(main) {
   const classes=await api("/api/classes",{method:"GET"});
-  main.innerHTML=currentUser.role==="Student"?`<section class="panel feedback-panel"><h2>Submit class feedback</h2><form id="feedbackForm"><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></label><label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label><label>Comment<textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label><button class="primary">Submit feedback</button></form></section>`:`<section class="panel"><h2>Class feedback</h2><p class="muted">Feedback summaries are available to instructors and administrators.</p></section>`;
+  main.innerHTML=currentUser.role==="Student"?`<section class="panel feedback-panel"><h2>Submit class feedback</h2><form id="feedbackForm"><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></label><label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label><label>Comment <span class="field-optional">Optional</span><textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label><button class="primary">Submit feedback</button></form></section>`:`<section class="panel"><h2>Class feedback</h2><p class="muted">Feedback summaries are available to instructors and administrators.</p></section>`;
   const form=document.querySelector("#feedbackForm");
-  if(form)form.onsubmit=async event=>{event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.rating=Number(d.rating);try{await api("/api/feedback",{method:"POST",body:JSON.stringify(d)});toast("Feedback submitted");event.currentTarget.reset();}catch(e){toast(e.message);}};
+  if(form)form.onsubmit=async event=>{event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.rating=Number(d.rating);try{await api("/api/feedback",{method:"POST",body:JSON.stringify(d)});toast("Feedback submitted", "success");event.currentTarget.reset();}catch(e){toast(e.message);}};
 }
 
 async function renderNotifications(main) {

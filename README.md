@@ -23,7 +23,8 @@ because the service's local filesystem is temporary.
    with published default passwords.
 4. Create an Instructor account, create a class, and create Student accounts.
    Test sign-in, QR attendance, live pulse synchronization, and refreshes on
-   phones using the HTTPS Render URL. Confirm records remain after refresh.
+   phones using the HTTPS Render URL. Confirm records and profile uploads
+   remain after refresh.
 
 The free Render service can sleep after 15 minutes without inbound traffic;
 waking it takes about a minute. Open the site and warm it before the survey.
@@ -45,6 +46,26 @@ location-derived checks. Before collecting research data, explain what is
 collected to participants, obtain the required consent/approvals, restrict
 access to the database, and avoid using real student data unless your study
 has authorization.
+
+The app's **Data Policy** and **Terms and Conditions** are available from the
+sign-in and account pages. Agreement is required during public sign-up; users
+whose accounts were created earlier or by an administrator must accept once
+before first use. The agreement is recorded with its policy version and time,
+but it does not replace separate research consent or ethics approval. Student
+records are intended to be retained while the student is enrolled; the
+prototype does not automatically delete records when enrollment ends.
+Fields marked with an asterisk are required. Class room, schedule, and student
+feedback comments are optional; administrators must assign an instructor when
+creating a class.
+
+The profile page lets users change their username and password and upload a
+profile picture. Students can also upload a PDF, JPEG, or PNG certificate of
+registration (up to 5 MB). Uploaded files are stored in the database so they
+persist across Render restarts. A student is marked **Verified** when a COR
+file is present; this is only an upload-based prototype indicator, not an
+administrator review. Administrators can download student COR uploads from
+the student list. Version 1.1 of the Data Policy adds these uploads, so
+existing users will be asked to accept the updated policy once after deploy.
 
 ## Run PUPScan
 
@@ -157,10 +178,17 @@ libraries when those features are used.
 1. Sign in as Professor Miggy and create a class.
 2. Sign in as the student and enroll in that class.
 3. Sign back in as the instructor. Create and start an attendance session.
+   The session starts when the instructor chooses **Review & start** and stays
+   active until the instructor ends it. Attendance records show their recorded
+   times; there is no scheduled start time or automatic duration.
 4. Open **Scan Attendance** on the student's phone and scan the session QR code.
 5. Review any attendance marked **Pending review** from the instructor's live
-   session monitor. Duplicate scans are rejected.
+   session monitor. Instructors can allow pending records individually or
+   select multiple records and allow them together. Duplicate scans are rejected.
 6. End the attendance session when finished.
+
+The Reports section can export attendance by subject and session date, with an
+optional overview note included in the CSV.
 
 ## Location, time, and activity logs
 
