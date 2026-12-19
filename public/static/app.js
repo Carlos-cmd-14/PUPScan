@@ -948,6 +948,14 @@ async function renderProfile(main) {
         <h1>${esc(profile.name)}</h1><p>Update your account sign-in details and profile picture here.</p></div>
     </section>
     <div class="profile-grid">
+      <section class="panel"><h2>Your name</h2>
+        <p class="muted">Your class register is sorted by surname, so it is worth getting this right.${profile.name_split_uncertain ? " This name was split automatically and could not be read with certainty, so please check it." : ""}</p>
+        <form id="profileNameForm">
+          <label>Given name<input name="given_name" value="${esc(profile.given_name || "")}" maxlength="80" required></label>
+          <label>Surname<input name="surname" value="${esc(profile.surname || "")}" maxlength="80" required></label>
+          <button class="primary" type="submit">Save name</button>
+        </form>
+      </section>
       <section class="panel"><h2>Account details</h2>
         <form id="profileCredentialsForm">
           <label>Username<input name="username" value="${esc(profile.username)}" minlength="3" maxlength="80" required></label>
@@ -980,6 +988,17 @@ async function renderProfile(main) {
     confirmPasswordInput.required = Boolean(newPasswordInput.value);
   };
   newPasswordInput.oninput();
+  document.querySelector("#profileNameForm").onsubmit = async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await api("/api/profile/name", { method: "PUT", body: JSON.stringify(data) });
+      toast("Name saved", "success");
+      await renderProfile(main);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
   document.querySelector("#profileCredentialsForm").onsubmit = async event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
