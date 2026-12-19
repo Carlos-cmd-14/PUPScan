@@ -20,7 +20,7 @@ import base64
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from models import (
-    db, User, Class, Enrollment, AttendanceSession, QRToken, AttendanceRecord,
+    db, User, Class, Enrollment, AttendanceSession, AttendanceRecord,
     split_full_name, apply_name_split,
     AttendanceLocationCheck, AttendanceCorrection, Feedback,
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
@@ -127,6 +127,13 @@ def drop_dead_tables():
             report[table] = connection.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
         with db.engine.begin() as connection:
             connection.execute(text(f"DROP TABLE {table}"))
+    dropped = {table: count for table, count in report.items() if count is not None}
+    if dropped:
+        record_audit(
+            None, "dead_tables_dropped",
+            ", ".join(f"{table}={count}" for table, count in dropped.items()),
+        )
+        db.session.commit()
     return report
 
 
