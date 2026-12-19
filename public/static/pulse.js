@@ -132,7 +132,13 @@
 
   function detectOnSeries(series, opts) {
     const times = series.map(sample => sample.t);
-    const values = medianFilter(series.map(sample => sample.y), 3);
+    const raw = series.map(sample => sample.y);
+    // Smoothing helps at 30 fps and hurts below about 20 fps, where three frames
+    // span a large part of a flash: on a slow or dim phone it rounds the edge off
+    // and the flash gets missed.
+    const gaps = times.slice(1).map((time, index) => time - times[index]);
+    const frameMs = gaps.length ? median(gaps) : 33;
+    const values = frameMs < 50 ? medianFilter(raw, 3) : raw;
     const centre = median(values);
     const rates = values.map((value, index) => {
       if (index === 0) return 0;
