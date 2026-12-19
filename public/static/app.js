@@ -1656,7 +1656,7 @@ function subjectBrowserMarkup(classes) {
     <label>Year level<select id="subjectYearFilter"><option value="">All years</option>${years.map(year => `<option value="${esc(year)}">${esc(year === "Other" ? "Other or not specified" : year)}</option>`).join("")}</select></label>
     <label>Section<select id="subjectSectionFilter"><option value="">All sections</option>${sections.map(section => `<option value="${esc(section)}">${esc(section)}</option>`).join("")}</select></label>
     <label>Group by<select id="subjectGroup"><option value="year">Year level</option><option value="section">Section</option><option value="none">No grouping</option></select></label>
-    <label>Sort by<select id="subjectSort"><option value="name">Subject name</option><option value="section">Section</option><option value="year">Year level</option><option value="instructor">Instructor</option><option value="code">Course code</option></select></label>
+    <label>Sort by<select id="subjectSort"><option value="name">Subject</option><option value="section">Section</option><option value="year">Year level</option><option value="instructor">Instructor</option><option value="code">Course code</option></select></label>
   </div><div id="subjectResults" aria-live="polite"></div>`;
 }
 
@@ -2868,7 +2868,7 @@ async function renderFeedbackOverview(main, page=1, classId="") {
   const scopeClasses=selected?[selected]:data.classes;
   const scopeWithFeedback=scopeClasses.filter(item=>item.responses).length;
   const filterOptions=[`<option value="">All classes</option>`].concat(
-    data.classes.map(item=>`<option value="${item.id}"${item.id===data.selected_class_id?" selected":""}>${esc(item.code)} · ${esc(item.name)} · ${esc(item.section)}</option>`)
+    data.classes.map(item=>`<option value="${item.id}"${item.id===data.selected_class_id?" selected":""}>${esc(item.name)} · ${esc(item.section)}</option>`)
   ).join("");
   const classHeaders=isAdmin
     ? ["Class","Section","Instructor","Responses","Average rating"]
