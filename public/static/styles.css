@@ -410,3 +410,25 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .sidebar-theme{margin-top:3px;padding-top:4px}
   .sidebar-theme .theme-toggle{height:34px;padding:0 8px}
 }
+
+/* The location ask: a designed card before the browser's own prompt, which no
+   site can style. Same language as the confirmation card, two real choices. */
+.location-ask-host{position:fixed;inset:auto 0 0 0;display:flex;justify-content:center;padding:16px 16px calc(16px + env(safe-area-inset-bottom,0px));z-index:120;pointer-events:none}
+.location-ask{pointer-events:auto;position:relative;width:min(420px,100%);padding:22px 20px 16px;border:1px solid var(--card-glass-line);border-radius:22px;background:var(--card-glass);box-shadow:var(--card-glass-shadow);backdrop-filter:blur(22px) saturate(140%);-webkit-backdrop-filter:blur(22px) saturate(140%);color:var(--ink);text-align:center;outline:none;animation:result-card-in .22s cubic-bezier(.2,.8,.3,1)}
+.location-ask:focus-visible{outline:3px solid var(--accent-ring);outline-offset:2px}
+.location-ask-icon{display:grid;width:58px;height:58px;margin:0 auto 12px;place-items:center;border-radius:50%;background:rgba(140,29,64,.12);color:var(--burgundy);box-shadow:0 0 0 10px rgba(140,29,64,.07)}
+[data-theme="dark"] .location-ask-icon{background:rgba(224,58,78,.18);color:#FF9DA9;box-shadow:0 0 0 10px rgba(224,58,78,.10)}
+.location-ask--denied .location-ask-icon{background:rgba(154,104,11,.16);color:#9A680B;box-shadow:0 0 0 10px rgba(154,104,11,.09)}
+[data-theme="dark"] .location-ask--denied .location-ask-icon{background:rgba(201,138,18,.2);color:#FFD98A;box-shadow:0 0 0 10px rgba(201,138,18,.12)}
+.location-ask-icon svg{width:26px;height:26px}
+.location-ask h2{margin:0 0 6px;font-size:1.2rem;line-height:1.25;letter-spacing:-.01em;color:var(--ink)}
+.location-ask-text{margin:0;color:var(--muted);font-size:.9rem;line-height:1.45}
+.location-ask-privacy{margin:12px 0 16px;padding:10px 12px;border:1px solid var(--card-glass-line);border-radius:12px;background:rgba(127,127,140,.07);color:var(--muted);font-size:.8rem;line-height:1.4}
+[data-theme="dark"] .location-ask-privacy{background:rgba(255,255,255,.06)}
+.location-ask-primary{width:100%;min-height:52px;border:0;border-radius:13px;background:var(--burgundy);color:#fff;font-size:1rem;font-weight:800}
+.location-ask-primary:hover{background:var(--burgundy-dark)}
+[data-theme="dark"] .location-ask-primary{background:#E03A4E;color:#1A0709}
+[data-theme="dark"] .location-ask-primary:hover{background:#F0576A}
+.location-ask-secondary{display:block;width:100%;margin-top:8px;min-height:44px;border:0;background:transparent;color:var(--muted);font-size:.9rem;font-weight:700}
+.location-ask-secondary:hover{color:var(--ink)}
+@media(prefers-reduced-motion:reduce){.location-ask{animation:none}}
