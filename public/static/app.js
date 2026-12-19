@@ -1135,6 +1135,21 @@ function table(headers, rows) {
   return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead>
     <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td>${i===2 && ["Present","Late","Absent"].includes(v) ? statusChip(v) : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
+const USER_PAGE_SIZE = 20;
+
+// A table with nothing in it keeps its header row, so the reader can still see
+// what would appear there, and offers the one action that fixes it.
+function emptyTableMarkup(headers, message, actionLabel, actionId) {
+  // The header row stays, but the message sits outside the table: inside it the
+  // message would inherit the table's minimum width and be cut off on a phone.
+  return `<div class="table-wrap"><table><thead><tr>${headers.map(head => `<th>${esc(head)}</th>`).join("")}</tr></thead></table></div>
+    <div class="list-empty">
+      <strong>No results found</strong>
+      <span>${esc(message)}</span>
+      ${actionLabel ? `<button type="button" class="text-button" id="${actionId}">${esc(actionLabel)}</button>` : ""}
+    </div>`;
+}
+
 function statusChip(status) { return `<span class="chip ${status.toLowerCase()=="present"?"green":status.toLowerCase()=="late"?"amber":"red"}">${esc(status)}</span>`; }
 function attendanceStatusChip(status) {
   const tone = status === "Present" ? "green" : status === "Late" || status === "Pending review" ? "amber" : "red";
@@ -1214,23 +1229,42 @@ function liveRecordsMarkup(records, selectedIds = new Set()) {
 async function renderUsers(main, role) {
   const users = await api(`/api/users?role=${role}`, { method:"GET" });
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${role} management</h2><button id="addUser" class="primary">Add ${role.toLowerCase()}</button></div>
-    <div class="toolbar"><input id="userSearch" class="field" placeholder="Search name, username, or ID"></div>
-    <div id="userTable"></div></section>
+    <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, or ID" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
+    <div id="userTable"></div><div id="userPager" class="list-pager"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
       <label>Name<input name="name" maxlength="120" required></label><label>Username<input name="username" minlength="3" maxlength="80" required></label>
       <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>${role==="Student"?'<label>Student ID<input name="student_id" maxlength="30" required></label>':""}
       <label>Temporary password<input name="password" type="password" minlength="8" required></label>
       <input type="hidden" name="role" value="${role}"><div class="form-actions"><button type="button" id="cancelUser" class="secondary">Cancel</button><button class="primary" type="submit">Create account</button></div></form></dialog>`;
   const userTable=document.querySelector("#userTable");
+  const userPager=document.querySelector("#userPager");
+  const headers = role === "Student"
+    ? ["Name", "Username", "Student ID", "COR", "Status", "Action"]
+    : ["Name", "Username", "ID", "Status", "Action"];
+  let page = 1;
   function drawUsers(rows) {
-    const headers = role === "Student"
-      ? ["Name", "Username", "Student ID", "COR", "Status", "Action"]
-      : ["Name", "Username", "ID", "Status", "Action"];
-    userTable.innerHTML=table(headers,rows.map(u=>role==="Student"
+    const pages = Math.max(1, Math.ceil(rows.length / USER_PAGE_SIZE));
+    if (page > pages) page = pages;
+    const start = (page - 1) * USER_PAGE_SIZE;
+    const shown = rows.slice(start, start + USER_PAGE_SIZE);
+    if (!rows.length) {
+      userTable.innerHTML = emptyTableMarkup(headers, "No student matches that search. Try a shorter name, a username, or a student ID.",
+        "Clear search", "clearUserSearch");
+      const clear = userTable.querySelector("#clearUserSearch");
+      if (clear) clear.onclick = () => {
+        const search = document.querySelector("#userSearch");
+        if (search) { search.value = ""; search.focus(); }
+        page = 1;
+        drawUsers(users);
+      };
+      userPager.innerHTML = "";
+      return;
+    }
+    userTable.innerHTML=table(headers,shown.map(u=>role==="Student"
       ? [u.name,u.username,u.student_id||"Not assigned",u.cor_uploaded?"Uploaded":"Not uploaded",u.active?"Active":"Inactive",""]
       : [u.name,u.username,u.student_id||"Not assigned",u.active?"Active":"Inactive",""]));
     userTable.querySelectorAll("tbody tr").forEach((row,index)=>{
-      const user=rows[index];
+      const user=shown[index];
       if(role==="Student"&&user.cor_uploaded){
         const download=document.createElement("a");
         download.className="text-button";
@@ -1247,6 +1281,13 @@ async function renderUsers(main, role) {
       button.textContent=user.active?"Deactivate":"Activate";
       row.lastElementChild.replaceChildren(button);
     });
+    userPager.innerHTML = rows.length <= USER_PAGE_SIZE ? "" : `<span class="list-pager-count">Showing ${start + 1}–${start + shown.length} of ${rows.length}</span>
+      <div class="list-pager-actions"><button type="button" class="secondary" id="userPrev"${page === 1 ? " disabled" : ""}>Previous</button>
+      <button type="button" class="secondary" id="userNext"${page === pages ? " disabled" : ""}>Next</button></div>`;
+    const prev = userPager.querySelector("#userPrev");
+    const next = userPager.querySelector("#userNext");
+    if (prev) prev.onclick = () => { page -= 1; drawUsers(rows); };
+    if (next) next.onclick = () => { page += 1; drawUsers(rows); };
   }
   drawUsers(users);
   const dialog = document.querySelector("#userDialog");
@@ -1269,8 +1310,11 @@ async function renderUsers(main, role) {
     }
   });
   document.querySelector("#userSearch").oninput = event => {
-    const q = event.target.value.toLowerCase();
-    const filtered = users.filter(u => [u.name,u.username,u.student_id||""].join(" ").toLowerCase().includes(q));
+    const q = event.target.value.trim().toLowerCase();
+    page = 1;
+    const filtered = q
+      ? users.filter(u => [u.name, u.username, u.student_id || ""].join(" ").toLowerCase().includes(q))
+      : users;
     drawUsers(filtered);
   };
 }
