@@ -2820,10 +2820,7 @@ async function renderReports(main, prefill) {
 }
 
 async function renderFeedback(main) {
-  if(currentUser.role!=="Student") {
-    main.innerHTML='<section class="panel"><h2>Class feedback</h2><p class="muted">Feedback summaries are available to instructors and administrators.</p></section>';
-    return;
-  }
+  if(currentUser.role!=="Student") return renderFeedbackOverview(main);
   const classes=await api("/api/feedback/classes",{method:"GET"});
   if(!classes.length) {
     main.innerHTML='<section class="panel feedback-panel"><h2>Class feedback</h2><p class="muted">You can submit feedback after an attendance record has been recorded for one of your classes.</p></section>';
@@ -2843,6 +2840,82 @@ async function renderFeedback(main) {
       feedbackForm.reset();
     } catch(e) { toast(e.message); }
   };
+}
+
+function feedbackAverage(value) {
+  return value === null || value === undefined ? "No ratings" : `${Number(value).toFixed(1)} / 5`;
+}
+
+function feedbackRatingChip(rating) {
+  const tone = rating >= 4 ? "green" : rating === 3 ? "amber" : "red";
+  return `<span class="chip ${tone}">${esc(rating)} / 5</span>`;
+}
+
+// The read side of feedback: an instructor reads the classes they teach, an
+// administrator reads every class. Counts and averages come from the server so
+// the summary cards and the submissions below them cannot tell different stories.
+async function renderFeedbackOverview(main, page=1, classId="") {
+  const params=new URLSearchParams({page:String(page)});
+  if(classId) params.set("class_id",String(classId));
+  const data=await api(`/api/feedback?${params.toString()}`,{method:"GET"});
+  if(!data.classes.length) {
+    main.innerHTML=`<section class="panel feedback-panel"><h2>Class feedback</h2>
+      <div class="empty-state">${brandMarkMarkup()}<strong>No classes assigned <em class="hl">yet</em></strong><p>Feedback appears here once students respond in a class assigned to you.</p></div></section>`;
+    return;
+  }
+  const isAdmin=data.scope==="Administrator";
+  const selected=data.classes.find(item=>item.id===data.selected_class_id)||null;
+  const scopeClasses=selected?[selected]:data.classes;
+  const scopeWithFeedback=scopeClasses.filter(item=>item.responses).length;
+  const filterOptions=[`<option value="">All classes</option>`].concat(
+    data.classes.map(item=>`<option value="${item.id}"${item.id===data.selected_class_id?" selected":""}>${esc(item.code)} · ${esc(item.name)} · ${esc(item.section)}</option>`)
+  ).join("");
+  const classHeaders=isAdmin
+    ? ["Class","Section","Instructor","Responses","Average rating"]
+    : ["Class","Section","Responses","Average rating"];
+  const classRows=data.classes.map(item=>{
+    const cells=[`${esc(item.code)} · ${esc(item.name)}`,esc(item.section)];
+    if(isAdmin) cells.push(esc(item.instructor||"Unassigned"));
+    cells.push(String(item.responses),esc(feedbackAverage(item.average)));
+    return `<tr>${cells.map(cell=>`<td>${cell}</td>`).join("")}</tr>`;
+  }).join("");
+  const submissionHeaders=["Student","Class","Rating","Comment","Submitted"];
+  const submissionRows=data.items.map(item=>`<tr>
+    <td>${esc(item.student)}<small class="table-subtext">${esc(item.student_no||"")}</small></td>
+    <td>${esc(item.class)} · ${esc(item.section)}</td>
+    <td>${feedbackRatingChip(item.rating)}</td>
+    <td>${item.comment?esc(item.comment):'<span class="muted">No comment</span>'}</td>
+    <td>${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
+  const submissions=submissionRows
+    ? `<div class="table-wrap"><table><thead><tr>${submissionHeaders.map(head=>`<th>${esc(head)}</th>`).join("")}</tr></thead><tbody>${submissionRows}</tbody></table></div>`
+    : emptyTableMarkup(submissionHeaders,
+        selected?"No feedback has been submitted for this class yet.":"No feedback has been submitted in your classes yet.",
+        null,null,"No responses yet");
+  const shownFrom=data.total?(data.page-1)*data.page_size+1:0;
+  const shownTo=Math.min(data.page*data.page_size,data.total);
+  const pager=data.total>data.page_size
+    ? `<div class="list-pager"><span class="list-pager-count">Showing ${shownFrom}–${shownTo} of ${data.total}</span>
+      <div class="list-pager-actions"><button type="button" class="secondary" id="feedbackPrev"${data.page<=1?" disabled":""}>Previous</button>
+      <button type="button" class="secondary" id="feedbackNext"${data.has_more?"":" disabled"}>Next</button></div></div>`
+    : "";
+  main.innerHTML=`<section class="panel feedback-panel">
+      <div class="panel-head"><h2>Class feedback</h2><span class="chip">${data.totals.responses} ${data.totals.responses===1?"response":"responses"}</span></div>
+      <p class="muted">${isAdmin?"Feedback across every class in the system.":"Feedback for the classes assigned to you."} ${selected?"Showing this class.":"Showing all of them."}</p>
+      <label>Class<select id="feedbackClassFilter">${filterOptions}</select></label>
+    </section>
+    <div class="stats-grid">${stat("Responses",String(data.totals.responses))}${stat("Average rating",feedbackAverage(data.totals.average))}${stat("Classes with feedback",`${scopeWithFeedback} of ${scopeClasses.length}`)}</div>
+    <section class="panel"><div class="panel-head"><h2>By class</h2><span class="chip">${data.classes.length} ${data.classes.length===1?"class":"classes"}</span></div>
+      <div class="table-wrap"><table><thead><tr>${classHeaders.map(head=>`<th>${esc(head)}</th>`).join("")}</tr></thead><tbody>${classRows}</tbody></table></div>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>Submissions</h2><span class="chip">${data.total} ${data.total===1?"submission":"submissions"}</span></div>
+      ${submissions}${pager}
+    </section>`;
+  document.querySelector("#feedbackClassFilter").onchange=event=>renderFeedbackOverview(main,1,event.target.value);
+  const keepClass=selected?selected.id:"";
+  const previous=document.querySelector("#feedbackPrev");
+  if(previous) previous.onclick=()=>renderFeedbackOverview(main,data.page-1,keepClass);
+  const next=document.querySelector("#feedbackNext");
+  if(next) next.onclick=()=>renderFeedbackOverview(main,data.page+1,keepClass);
 }
 
 async function renderNotifications(main) {
