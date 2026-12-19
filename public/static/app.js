@@ -1834,6 +1834,21 @@ function readAttendanceLocation() {
 
 const PULSE_CAPTURE_MS = 30000;
 const PULSE_EARLY_EXIT_INTERVALS = 6;
+
+// The screen loops the rhythm with a pause between loops, so the three
+// intervals after the longest gap are the rhythm in the order it was flashed.
+// Exactly three are sent: a longer list would let a script smuggle candidate
+// rhythms past a check that is meant to prove the camera saw the screen.
+function alignPulseIntervals(intervals) {
+  if (!Array.isArray(intervals) || intervals.length < 3) return [];
+  if (intervals.length === 3) return intervals.slice(0, 3);
+  let pauseAt = 0;
+  for (let i = 1; i < intervals.length; i += 1) {
+    if (intervals[i] > intervals[pauseAt]) pauseAt = i;
+  }
+  const afterPause = intervals.slice(pauseAt + 1, pauseAt + 4);
+  return afterPause.length === 3 ? afterPause : intervals.slice(0, 3);
+}
 const PULSE_LOOP_PAUSE_MS = 1500;
 
 // Watches an already-open camera for the instructor's rhythm. Used by the link
@@ -1858,9 +1873,8 @@ async function watchPulseRhythm({ video, token, ticket, status, flashMs, reason 
         : `token=${encodeURIComponent(token)}`;
       const info = await api(`/api/attendance/check-in?${query}`, { method: "GET" });
       const pulse = info.pulse || {};
-      const issuedAt = pulse.challenge_issued_at ? new Date(pulse.challenge_issued_at).getTime() : 0;
-      const windowMs = (pulse.rhythm_ms || 0) + 4000;
-      flashingNow = Boolean(pulse.challenge_active && issuedAt && Date.now() - issuedAt <= windowMs);
+      const expiresAt = pulse.challenge_expires_at ? new Date(pulse.challenge_expires_at).getTime() : 0;
+      flashingNow = Boolean(pulse.challenge_active && expiresAt && Date.now() < expiresAt);
     } catch (error) {
       /* keep watching; a failed status poll must not stop the capture */
     }
@@ -1928,7 +1942,7 @@ async function watchPulseRhythm({ video, token, ticket, status, flashMs, reason 
       body: JSON.stringify({
         token,
         ticket,
-        intervals: detection.intervals,
+        intervals: alignPulseIntervals(detection.intervals),
         confidence: detection.confidence,
         reason: detection.reason || reason,
       }),
@@ -2062,7 +2076,7 @@ function renderScanner(main) {
       if(!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         throw new Error("Camera access requires HTTPS or localhost. Open PUPScan at http://127.0.0.1:5000 and allow camera permission.");
       }
-      await loadExternalScript("https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js","Html5Qrcode");
+      await loadExternalScript("/static/vendor/html5-qrcode.min.js?v=2.3.8","Html5Qrcode");
       const cameras=await Promise.race([
         window.Html5Qrcode.getCameras(),
         new Promise((_,reject)=>setTimeout(()=>reject(new Error("Camera permission is still pending. Respond to the browser prompt or allow camera access in site settings.")),15000))
