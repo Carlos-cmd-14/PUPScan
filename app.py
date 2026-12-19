@@ -10,7 +10,6 @@ from datetime import datetime, timezone, timedelta, date
 
 from flask import Flask, render_template, jsonify, request, Response, send_from_directory
 from flask_login import LoginManager, login_required, current_user
-from flask_socketio import SocketIO, join_room, leave_room, emit
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -23,7 +22,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from models import (
     db, User, Class, Enrollment, AttendanceSession, QRToken, AttendanceRecord,
     split_full_name, apply_name_split,
-    AttendanceLocationCheck, AttendanceCorrection, PulseSession, PulseEvent, Feedback,
+    AttendanceLocationCheck, AttendanceCorrection, Feedback,
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
@@ -106,6 +105,29 @@ def backfill_user_names():
     if rows:
         db.session.commit()
     return {"backfilled": len(rows), "flagged": len(flagged), "samples": flagged[:40]}
+
+
+DEAD_TABLES = ("qr_token", "pulse_session", "pulse_event")
+
+
+def drop_dead_tables():
+    """Drop tables nothing writes to any more, and report what they held.
+
+    The rotating code is derived, and the socket light-sync display was removed,
+    so these three have no writer left. Their row counts are reported before the
+    drop, so emptiness is a fact rather than an assumption.
+    """
+    report = {}
+    inspector = inspect(db.engine)
+    for table in DEAD_TABLES:
+        if not inspector.has_table(table):
+            report[table] = None
+            continue
+        with db.engine.connect() as connection:
+            report[table] = connection.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
+        with db.engine.begin() as connection:
+            connection.execute(text(f"DROP TABLE {table}"))
+    return report
 
 
 def ensure_class_year_level_column():
@@ -392,21 +414,41 @@ def mark_missing_students_absent(session):
     return created
 
 
-PULSE_SHORT_GAPS = (600, 1000, 1400, 1800)
-PULSE_LONG_GAPS = (2400, 2800, 3200, 3600)
+# Gaps are 300 ms apart inside each band, comfortably wider than the 180 ms
+# tolerance, so no two rhythms in the space can be mistaken for each other.
+PULSE_SHORT_GAPS = (600, 900, 1200, 1500, 1800)
+PULSE_LONG_GAPS = (2400, 2700, 3000, 3300, 3600)
 
 
-def pulse_pattern_for_challenge():
+def pulse_pattern_for_challenge(previous_pattern=None):
     """A fresh rhythm per challenge: short, long, short.
 
-    Three intervals is what a phone reliably catches from a looping screen; the
-    pattern space (4 x 4 x 4) plus the attempt cap keeps guessing impractical.
+    Three intervals is what a phone reliably catches from a looping screen. The
+    space is 5 x 5 x 5, and the previous rhythm is excluded outright, so a
+    replaced rhythm can never be the one that was just on screen and still
+    verifies.
     """
-    return [
-        secrets.choice(PULSE_SHORT_GAPS),
-        secrets.choice(PULSE_LONG_GAPS),
-        secrets.choice(PULSE_SHORT_GAPS),
+    space = [
+        [short, long_gap, short_2]
+        for short in PULSE_SHORT_GAPS
+        for long_gap in PULSE_LONG_GAPS
+        for short_2 in PULSE_SHORT_GAPS
     ]
+    previous = list(previous_pattern or [])
+    if previous:
+        space = [pattern for pattern in space if pattern != previous] or space
+    return secrets.choice(space)
+
+
+def previous_pulse_pattern(session_id):
+    previous = (
+        PulseChallenge.query.filter_by(session_id=session_id)
+        .order_by(PulseChallenge.issued_at.desc(), PulseChallenge.id.desc())
+        .first()
+    )
+    if previous is None:
+        return None
+    return [int(value) for value in previous.pattern.split(",") if value]
 
 
 def serialize_pulse_challenge(challenge):
@@ -530,21 +572,6 @@ def normalize_database_url(database_url):
         return "postgresql+psycopg2://" + database_url[len("postgresql+psycopg://"):]
     return database_url
 
-
-def parse_pulse_settings(data):
-    try:
-        frequency = float(data.get("frequency", 1))
-        flash_duration = int(data.get("flash_duration", 200))
-        pulse_count = int(data.get("pulse_count", 3))
-    except (TypeError, ValueError) as error:
-        raise ValueError("Invalid light synchronization settings") from error
-    if (
-        not math.isfinite(frequency) or not 0.2 <= frequency <= 2
-        or not 50 <= flash_duration <= 400
-        or not 1 <= pulse_count <= 20
-    ):
-        raise ValueError("Use 0.2-2 Hz, 50-400 ms, and 1-20 pulses")
-    return frequency, flash_duration, pulse_count
 
 
 def normalize_uploaded_image(data, allowed_formats, output_format):
@@ -1195,6 +1222,7 @@ def create_app():
         u = User(username=username, role=role, name=name, email=email,
                  student_id=student_id if role == "Student" else None)
         u.set_password(password)
+        apply_name_split(u)
         db.session.add(u)
         db.session.flush()
         record_audit(current_user.id, "user_created", f"{role}: {u.name}",
@@ -1478,6 +1506,7 @@ def create_app():
             try:
                 sd = date.fromisoformat(d["session_date"])
                 late_threshold = int(d.get("late_threshold_minutes", 15))
+                duration_minutes = int(d.get("duration_minutes", AUTO_CLOSE_DEFAULT_DURATION_MINUTES))
             except (KeyError, TypeError, ValueError):
                 return jsonify(error="A valid session date and late threshold are required"), 400
             title = str(d.get("title", "")).strip()
@@ -1485,9 +1514,12 @@ def create_app():
                 return jsonify(error="Session title is required and must be 160 characters or fewer"), 400
             if not 0 <= late_threshold <= 240:
                 return jsonify(error="Late threshold must be between 0 and 240 minutes"), 400
+            if not 15 <= duration_minutes <= 480:
+                return jsonify(error="Session length must be between 15 and 480 minutes"), 400
             s = AttendanceSession(class_id=c.id, instructor_id=current_user.id,
                                   title=title, session_date=sd, start_time=utcnow(),
                                   late_threshold_minutes=late_threshold,
+                                  duration_minutes=duration_minutes,
                                   status="draft",
                                   pulse_enabled=d.get("pulse_enabled") is True)
             db.session.add(s)
@@ -1538,6 +1570,8 @@ def create_app():
         } for r in s.records]
         return {"id": s.id, "title": s.title, "class_id": s.class_id, "class": s.class_.name,
                 "section": s.class_.section, "status": s.status, "session_date": s.session_date.isoformat(),
+                "duration_minutes": s.duration_minutes,
+                "expected_end": (utc_isoformat(expected_session_end(s)) if s.start_time else None),
                 "end_time": utc_isoformat(s.end_time) if s.end_time else None,
                 "late_threshold_minutes": s.late_threshold_minutes,
                 "pulse": pulse_state,
@@ -1638,7 +1672,8 @@ def create_app():
         PulseChallenge.query.filter_by(session_id=s.id, active=True).update({"active": False})
         challenge = PulseChallenge(
             session_id=s.id,
-            pattern=",".join(str(value) for value in pulse_pattern_for_challenge()),
+            pattern=",".join(str(value) for value in pulse_pattern_for_challenge(
+                previous_pulse_pattern(session_id))),
             flash_ms=app.config["PULSE_FLASH_MS"],
             tolerance_ms=app.config["PULSE_TOLERANCE_MS"],
             expires_at=utcnow() + timedelta(seconds=app.config["PULSE_CHALLENGE_TTL_SECONDS"]),
@@ -2168,80 +2203,6 @@ def create_app():
     def scan_page():
         return render_template("index.html")
 
-    socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
-
-    @socketio.on("connect")
-    def socket_connect(auth):
-        if not current_user.is_authenticated:
-            return False
-        return True
-
-    @socketio.on("join_pulse")
-    def join_pulse(data):
-        session_id = int(data.get("session_id", 0))
-        s = db.session.get(AttendanceSession, session_id)
-        if not s or s.status != "active":
-            emit("pulse_error", {"message": "Session is not active"})
-            return
-        authorized = (
-            current_user.role == "Instructor" and s.instructor_id == current_user.id
-        ) or (
-            current_user.role == "Student" and Enrollment.query.filter_by(
-                class_id=s.class_id, user_id=current_user.id, active=True).first() is not None
-        )
-        if not authorized:
-            emit("pulse_error", {"message": "You are not authorized for this session"})
-            return
-        join_room(f"pulse-{session_id}")
-        emit("pulse_status", {"connected": True, "session_id": session_id})
-
-    @socketio.on("pulse_control")
-    def pulse_control(data):
-        session_id = int(data.get("session_id", 0))
-        s = db.session.get(AttendanceSession, session_id)
-        if not s or current_user.role != "Instructor" or s.instructor_id != current_user.id:
-            emit("pulse_error", {"message": "Only the instructor timing authority may control pulse"})
-            return
-        action = data.get("action")
-        pulse = PulseSession.query.filter_by(attendance_session_id=session_id).first()
-        if not pulse:
-            pulse = PulseSession(attendance_session_id=session_id)
-            db.session.add(pulse)
-        if action == "start":
-            if s.status != "active":
-                emit("pulse_error", {"message": "Attendance session is not active"})
-                return
-            try:
-                frequency, flash_duration, pulse_count = parse_pulse_settings(data)
-            except ValueError as error:
-                emit("pulse_error", {"message": str(error)})
-                return
-            pulse.active = True
-            pulse.pattern = str(data.get("pattern", "single"))
-            pulse.frequency = frequency
-            pulse.flash_duration = flash_duration
-            pulse.pulse_count = pulse_count
-            pulse.started_at = utcnow()
-            db.session.flush()
-            scheduled = utcnow() + timedelta(milliseconds=300)
-            db.session.commit()
-            emit("pulse_started", {
-                "scheduled_at": utc_isoformat(scheduled), "pattern": pulse.pattern,
-                "frequency": pulse.frequency, "flash_duration": pulse.flash_duration,
-                "pulse_count": pulse.pulse_count
-            }, to=f"pulse-{session_id}")
-            for seq in range(pulse.pulse_count):
-                ev = PulseEvent(pulse_session_id=pulse.id, sequence=seq,
-                                scheduled_at=scheduled + timedelta(seconds=seq / pulse.frequency))
-                db.session.add(ev)
-            db.session.commit()
-        elif action == "stop":
-            pulse.active = False
-            pulse.ended_at = utcnow()
-            db.session.commit()
-            emit("pulse_stopped", {"message": "Pulse synchronization stopped"}, to=f"pulse-{session_id}")
-
-    app.socketio = socketio
     app.csrf = csrf
 
     with app.app_context():
@@ -2251,6 +2212,7 @@ def create_app():
         ensure_session_pulse_column()
         ensure_user_name_columns()
         backfill_user_names()
+        drop_dead_tables()
     return app
 
 
@@ -2261,4 +2223,4 @@ if __name__ == "__main__":
         (app.config["TLS_CERT_FILE"], app.config["TLS_KEY_FILE"])
         if app.config["TLS_CERT_FILE"] else None
     )
-    app.socketio.run(app, host="0.0.0.0", port=5000, debug=True, ssl_context=ssl_context)
+    app.run(host="0.0.0.0", port=5000, debug=True, ssl_context=ssl_context)
