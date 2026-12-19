@@ -1,8 +1,8 @@
 # Pulse confirmation
 
 Pulse confirmation is an optional second step for a session. After a student
-checks in from the QR link, their phone watches the instructor's screen for a
-few seconds and reports the rhythm it saw. The rhythm proves the phone was in
+checks in, their phone watches the instructor's screen for up to thirty seconds
+and reports the rhythm it saw. The rhythm proves the phone was in
 front of that screen at that moment, so a screenshot of the QR code is not
 enough on its own.
 
@@ -14,7 +14,10 @@ check-in.
 
 1. The check-in link opens the class check-in page, as before.
 2. After the check-in is saved, the page asks for the camera and watches the
-   instructor's screen for about seven seconds.
+   instructor's screen for up to thirty seconds. It says "Still looking" and
+   counts the seconds, and stops as soon as it has enough. A student who
+   already has the camera open in the app's own scanner carries straight on into
+   the watch without a second permission prompt.
 3. One of three outcomes:
    - **Confirmed.** Attendance is recorded as Present or Late.
    - **We could not confirm you were in the room.** The check-in is kept and the
@@ -27,14 +30,19 @@ check-in.
 ## How the server decides
 
 - The instructor's page asks the server for a rhythm. The server picks a fresh
-  pattern (four onset intervals: short, short, long, short), stamps it with an
-  expiry (180 seconds by default), and returns it **only** to that instructor's
+  pattern (three onset intervals: short, long, short), stamps it with an expiry
+  (three minutes by default), and returns it **only** to that instructor's
   authenticated request.
 - The pattern is never sent to a student and is never derived from the QR token.
   The only way to learn it is to see the screen.
+- The instructor's screen loops the rhythm until the expiry, so the student and
+  the instructor never have to time anything. A pattern of N gaps is drawn as
+  N+1 flashes: the gaps are the distances between flash onsets, so the last gap
+  only exists on screen with a flash after it.
 - The phone reports the intervals it measured. It does not decode anything.
-- The server looks for the pattern inside the report, allowing 90 ms of error on
-  each interval. A match marks the record verified. Anything else marks it
+- The server looks for the pattern inside the report, allowing 180 ms of error on
+  each interval (the phone's own frame rate quantises onsets by about 125 ms at
+  8 fps, so the tolerance has to be wider than one frame). A match marks the record verified. Anything else marks it
   unverified and leaves it in instructor review.
 
 The bias is deliberate: a false "unverified" costs an instructor a few seconds,
@@ -85,5 +93,10 @@ from a real room.
 | --- | --- | --- |
 | `PUPSCAN_PULSE_CHALLENGE_TTL_SECONDS` | 180 | How long an issued rhythm stays usable |
 | `PUPSCAN_PULSE_FLASH_MS` | 350 | How long each flash stays on |
-| `PUPSCAN_PULSE_TOLERANCE_MS` | 90 | Allowed error per interval |
+| `PUPSCAN_PULSE_TOLERANCE_MS` | 180 | Allowed error per interval |
 | `PUPSCAN_PULSE_MIN_INTERVALS` | 3 | Fewest intervals before a report can verify |
+| `PUPSCAN_PULSE_MAX_ATTEMPTS` | 5 | Camera attempts before a check-in settles into review |
+
+The student's watch runs for 30 seconds (`PULSE_CAPTURE_MS` in
+`public/static/app.js`) and ends early once it has six intervals, so a clear
+view finishes in about twelve seconds.
