@@ -2198,8 +2198,8 @@ def create_app():
             filters = request.get_json(silent=True)
             if not isinstance(filters, dict):
                 return jsonify(error="Provide report details as JSON"), 400
-            if not filters.get("class_id") or not filters.get("date"):
-                return jsonify(error="Subject and date are required for a filtered report"), 400
+            if not filters.get("class_id"):
+                return jsonify(error="Subject is required for a filtered report"), 400
         class_id = None
         if filters.get("class_id") not in (None, ""):
             try:
@@ -2226,6 +2226,35 @@ def create_app():
             report_date = date.fromisoformat(date_value) if date_value else None
         except ValueError:
             return jsonify(error="Enter a valid attendance date"), 400
+        range_start = range_end = None
+        for key, edge in (("from", "start"), ("to", "end")):
+            raw = str(filters.get(key, "")).strip()
+            if not raw:
+                continue
+            try:
+                parsed = date.fromisoformat(raw)
+            except ValueError:
+                return jsonify(error="Enter a valid date range"), 400
+            if edge == "start":
+                range_start = parsed
+            else:
+                range_end = parsed
+        if range_start and range_end and range_start > range_end:
+            return jsonify(error="The start date must be on or before the end date"), 400
+        # One status is a string, several are a list; "All" means no filter.
+        statuses = []
+        raw_status = filters.get("status")
+        if isinstance(raw_status, str):
+            raw_status = [part for part in raw_status.split(",") if part.strip()]
+        if isinstance(raw_status, list):
+            allowed_statuses = {"Present", "Late", "Absent", "Pending review"}
+            for value in raw_status:
+                label = str(value).strip()
+                if not label or label.lower() == "all":
+                    continue
+                if label not in allowed_statuses:
+                    return jsonify(error="Select a valid attendance status"), 400
+                statuses.append(label)
         overview = str(filters.get("overview", "")).strip()
         if len(overview) > 500:
             return jsonify(error="Overview must be 500 characters or fewer"), 400
@@ -2241,13 +2270,29 @@ def create_app():
             query = query.filter(AttendanceSession.class_id == selected_class.id)
         if report_date:
             query = query.filter(AttendanceSession.session_date == report_date)
+        if range_start:
+            query = query.filter(AttendanceSession.session_date >= range_start)
+        if range_end:
+            query = query.filter(AttendanceSession.session_date <= range_end)
+        if statuses:
+            query = query.filter(AttendanceRecord.status.in_(statuses))
         rows = query.order_by(
             AttendanceSession.session_date, AttendanceRecord.recorded_at
         ).all()
         out = io.StringIO()
         writer = csv.writer(out)
         writer.writerow(["Subject", selected_class.name if selected_class else "All subjects"])
-        writer.writerow(["Date", report_date.isoformat() if report_date else "All dates"])
+        if report_date:
+            date_label = report_date.isoformat()
+        elif range_start or range_end:
+            first = range_start.isoformat() if range_start else "earliest"
+            last = range_end.isoformat() if range_end else "latest"
+            date_label = f"{first} to {last}"
+        else:
+            date_label = "All dates"
+        writer.writerow(["Date", date_label])
+        if statuses:
+            writer.writerow(["Statuses", ", ".join(statuses)])
         if overview:
             writer.writerow(["Overview", overview])
         writer.writerow([])
