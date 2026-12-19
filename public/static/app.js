@@ -893,6 +893,20 @@ function subjectInitials(name) {
     .toUpperCase();
   return [acronym, ...trailingNumbers].filter(Boolean).join(" ") || String(name || "");
 }
+// The view enter runs on the content container, once per view change. It is
+// deliberately not applied to the children: a view that loads its data after
+// it paints replaces those children, and animating them would make the page
+// fade again every time a filter, a page or a check-in refreshed the list.
+function playViewEnter(main, name) {
+  if (!main || name === "Scan Attendance") return;
+  main.classList.remove("view-enter");
+  void main.offsetWidth;
+  main.classList.add("view-enter");
+  const done = () => { main.classList.remove("view-enter"); main.removeEventListener("animationend", done); };
+  main.addEventListener("animationend", done);
+  setTimeout(done, 500);
+}
+
 function navigate(name, options) {
   const opts = options || {};
   page = name;
@@ -938,6 +952,7 @@ function navigate(name, options) {
     menuButton.setAttribute("aria-label","Open menu");
     menuButton.setAttribute("aria-expanded","false");
   }
+  playViewEnter(main, name);
 }
 
 async function loadProfileAvatar() {
