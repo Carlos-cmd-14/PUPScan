@@ -220,7 +220,7 @@ body{max-width:100%;overflow-x:clip}
   .class-info{min-width:0}
   .class-info strong,.class-info small{overflow-wrap:anywhere}
 }
-@media(max-width:360px){.stats-grid{grid-template-columns:1fr}}
+
 
 /* ===== Theme: red and white, light and dark ===================== */
 :root{color-scheme:light;
@@ -752,3 +752,13 @@ th{background:var(--warm-tint)}
 /* A sub-section empty state stays compact: same system, less height. */
 .empty-state-compact{padding:var(--space-16);gap:var(--space-4)}
 .empty-state-compact .brand-mark{margin-bottom:var(--space-4)}
+
+/* Phone stat cards: two short rows rather than a screenful. Two columns hold at
+   320 and 360 as well as 390, and these rules come last so they win against the
+   desktop card rules of the same specificity above them. */
+@media(max-width:680px){
+  .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .app-shell .stat-card{padding:var(--space-12)}
+  .app-shell .stat-card span{margin-bottom:6px;font-size:var(--text-11)}
+  .app-shell .stat-card strong{font-size:var(--text-20)}
+}
