@@ -12,7 +12,7 @@ from flask import Flask, render_template, jsonify, request, Response, send_from_
 from flask_login import LoginManager, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter.util import get_remote_address
-from sqlalchemy import inspect, or_, text
+from sqlalchemy import func, inspect, or_, text
 from werkzeug.exceptions import RequestEntityTooLarge
 import qrcode
 import base64
@@ -35,6 +35,7 @@ ABSENT_WINDOW_DAYS = 7
 SEEN_NOTIFICATION_PREFIX = "seen:"
 AUTO_CLOSE_GRACE_MINUTES = 5
 AUTO_CLOSE_DEFAULT_DURATION_MINUTES = 60
+FEEDBACK_PAGE_SIZE = 50
 
 
 def utcnow():
@@ -2479,6 +2480,118 @@ def create_app():
                             "Content-Disposition": "attachment; filename=pupscan-report.csv",
                             "Cache-Control": "private, no-store",
                         })
+
+    @app.get("/api/feedback")
+    @roles_required("Instructor", "Administrator")
+    def feedback_overview():
+        """The read side of feedback: what the students actually said.
+
+        An instructor reads the classes assigned to them, an administrator reads
+        every class. Counts and averages come from the same rows the list draws
+        from, so the summary and the submissions cannot disagree.
+        """
+        if current_user.role == "Administrator":
+            classes = Class.query.order_by(Class.name, Class.section).all()
+        else:
+            classes = Class.query.filter_by(instructor_id=current_user.id).order_by(
+                Class.name, Class.section
+            ).all()
+
+        selected = None
+        raw_class = str(request.args.get("class_id", "")).strip()
+        if raw_class:
+            try:
+                class_id = int(raw_class)
+            except ValueError:
+                return jsonify(error="Select a valid class"), 400
+            selected = next((c for c in classes if c.id == class_id), None)
+            if selected is None:
+                # An instructor asking about a class that exists but is not theirs
+                # is a different answer from a class that does not exist at all.
+                if current_user.role == "Instructor" and db.session.get(Class, class_id):
+                    return jsonify(error="You can only read feedback for your own classes"), 403
+                return jsonify(error="Class not found"), 404
+
+        try:
+            page_number = int(request.args.get("page", "1"))
+        except ValueError:
+            return jsonify(error="Page must be a positive integer"), 400
+        if page_number < 1:
+            return jsonify(error="Page must be a positive integer"), 400
+
+        visible_ids = [c.id for c in classes]
+        counts = {}
+        averages = {}
+        rating_totals = {}
+        if visible_ids:
+            for class_id, responses, average, rating_total in db.session.query(
+                Feedback.class_id, func.count(Feedback.id), func.avg(Feedback.rating),
+                func.sum(Feedback.rating),
+            ).filter(Feedback.class_id.in_(visible_ids)).group_by(Feedback.class_id).all():
+                counts[class_id] = responses
+                averages[class_id] = float(average) if average is not None else None
+                rating_totals[class_id] = int(rating_total or 0)
+
+        summaries = [{
+            "id": c.id,
+            "code": c.code,
+            "name": c.name,
+            "section": c.section,
+            "instructor": c.instructor.name if c.instructor else None,
+            "responses": counts.get(c.id, 0),
+            "average": round(averages[c.id], 2) if averages.get(c.id) is not None else None,
+        } for c in classes]
+
+        scope = [s for s in summaries if selected is None or s["id"] == selected.id]
+        scope_ids = [s["id"] for s in scope]
+        # One average for the scope, weighted by responses: a class with a single
+        # response must not count as much as a class with thirty.
+        scope_responses = sum(s["responses"] for s in scope)
+        scope_rating_total = sum(rating_totals.get(s["id"], 0) for s in scope)
+        pooled = round(scope_rating_total / scope_responses, 2) if scope_responses else None
+
+        items_query = Feedback.query.filter(Feedback.class_id.in_(scope_ids)) if scope_ids \
+            else Feedback.query.filter(Feedback.id.is_(None))
+        total = items_query.count()
+        rows = items_query.order_by(Feedback.created_at.desc(), Feedback.id.desc()).limit(
+            FEEDBACK_PAGE_SIZE
+        ).offset((page_number - 1) * FEEDBACK_PAGE_SIZE).all()
+        classes_by_id = {c.id: c for c in classes}
+        students = {u.id: u for u in User.query.filter(
+            User.id.in_({row.student_id for row in rows})
+        ).all()} if rows else {}
+        items = []
+        for row in rows:
+            student = students.get(row.student_id)
+            class_ = classes_by_id.get(row.class_id)
+            items.append({
+                "id": row.id,
+                "rating": row.rating,
+                "comment": row.comment or "",
+                "student": student.name if student else "Removed account",
+                "student_no": (student.student_id or student.username) if student else "",
+                "class": class_.name if class_ else "Removed class",
+                "code": class_.code if class_ else "",
+                "section": class_.section if class_ else "",
+                "time": utc_isoformat(row.created_at),
+            })
+
+        return jsonify(
+            scope=current_user.role,
+            selected_class_id=selected.id if selected else None,
+            classes=summaries,
+            totals={
+                "responses": scope_responses,
+                "average": pooled,
+                "classes": len(classes),
+                "classes_with_feedback": sum(1 for s in summaries if s["responses"]),
+            },
+            items=items,
+            page=page_number,
+            page_size=FEEDBACK_PAGE_SIZE,
+            total=total,
+            has_more=page_number * FEEDBACK_PAGE_SIZE < total,
+        )
 
     @app.get("/api/feedback/classes")
     @roles_required("Student")
