@@ -22,7 +22,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from models import (
     db, User, Class, Enrollment, AttendanceSession, QRToken, AttendanceRecord,
     AttendanceLocationCheck, AttendanceCorrection, PulseSession, PulseEvent, Feedback,
-    Notification, AuditLog, AuditLogScope, UserProfile
+    Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
 
@@ -80,6 +80,19 @@ def ensure_enrollment_status_column():
     with db.engine.begin() as connection:
         connection.execute(text(
             f"ALTER TABLE {table_name} ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'approved'"
+        ))
+
+
+def ensure_session_pulse_column():
+    if not inspect(db.engine).has_table("attendance_session"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("attendance_session")}
+    if "pulse_enabled" in columns:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("attendance_session")
+    with db.engine.begin() as connection:
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD COLUMN pulse_enabled BOOLEAN NOT NULL DEFAULT false"
         ))
 
 
@@ -156,6 +169,77 @@ def mark_missing_students_absent(session):
         ))
         created += 1
     return created
+
+
+PULSE_SHORT_GAPS = (600, 750, 900)
+PULSE_LONG_GAPS = (1500, 1800, 2100)
+
+
+def pulse_pattern_for_challenge():
+    """A fresh rhythm per challenge: short, short, long, short."""
+    return [
+        secrets.choice(PULSE_SHORT_GAPS),
+        secrets.choice(PULSE_SHORT_GAPS),
+        secrets.choice(PULSE_LONG_GAPS),
+        secrets.choice(PULSE_SHORT_GAPS),
+    ]
+
+
+def serialize_pulse_challenge(challenge):
+    return {
+        "pattern": [int(value) for value in challenge.pattern.split(",") if value],
+        "flash_ms": challenge.flash_ms,
+        "tolerance_ms": challenge.tolerance_ms,
+        "expires_at": utc_isoformat(challenge.expires_at),
+    }
+
+
+def active_pulse_challenge(session):
+    now = utcnow()
+    return PulseChallenge.query.filter(
+        PulseChallenge.session_id == session.id,
+        PulseChallenge.active.is_(True),
+        PulseChallenge.expires_at > now,
+    ).order_by(PulseChallenge.id.desc()).first()
+
+
+def match_pulse_pattern(observed, pattern, tolerance_ms):
+    """Finds the challenge pattern anywhere inside what the camera reported.
+
+    Returns None when there is no run of intervals close enough. Tolerance is
+    generous on purpose: a near miss belongs in review, not in a rejection.
+    """
+    if not pattern or not observed or len(observed) < len(pattern):
+        return None
+    best = None
+    for offset in range(len(observed) - len(pattern) + 1):
+        worst = 0
+        for index, expected in enumerate(pattern):
+            worst = max(worst, abs(observed[offset + index] - expected))
+        if best is None or worst < best["error_ms"]:
+            best = {"error_ms": worst, "offset": offset}
+    if best and best["error_ms"] <= tolerance_ms:
+        return best
+    return None
+
+
+def record_pulse_verification(record, result, reason, intervals=None, confidence=None,
+                              challenge=None):
+    verification = PulseVerification.query.filter_by(record_id=record.id).first()
+    if verification is None:
+        verification = PulseVerification(
+            record_id=record.id,
+            session_id=record.session_id,
+            student_id=record.student_id,
+        )
+        db.session.add(verification)
+    verification.result = result
+    verification.reason = reason
+    verification.confidence = confidence
+    verification.challenge_id = challenge.id if challenge is not None else None
+    if intervals is not None:
+        verification.intervals = ",".join(str(int(value)) for value in intervals)[:200]
+    return verification
 
 
 def apply_location_review(record, decision, actor_id):
@@ -320,6 +404,10 @@ def create_app():
         CAMPUS_LONGITUDE=float(os.environ.get("PUPSCAN_CAMPUS_LONGITUDE", "121.0821838")),
         GEOFENCE_RADIUS_METERS=float(os.environ.get("PUPSCAN_GEOFENCE_RADIUS_METERS", "100")),
         QR_TOKEN_TTL_MINUTES=int(os.environ.get("PUPSCAN_QR_TOKEN_TTL_MINUTES", "15")),
+        PULSE_CHALLENGE_TTL_SECONDS=int(os.environ.get("PUPSCAN_PULSE_CHALLENGE_TTL_SECONDS", "180")),
+        PULSE_FLASH_MS=int(os.environ.get("PUPSCAN_PULSE_FLASH_MS", "350")),
+        PULSE_TOLERANCE_MS=int(os.environ.get("PUPSCAN_PULSE_TOLERANCE_MS", "90")),
+        PULSE_MIN_INTERVALS=int(os.environ.get("PUPSCAN_PULSE_MIN_INTERVALS", "3")),
         PUBLIC_BASE_URL=os.environ.get("PUPSCAN_PUBLIC_BASE_URL", "").strip().rstrip("/"),
     )
     if not 1 <= app.config["QR_TOKEN_TTL_MINUTES"] <= 1440:
@@ -1041,7 +1129,8 @@ def create_app():
             s = AttendanceSession(class_id=c.id, instructor_id=current_user.id,
                                   title=title, session_date=sd, start_time=utcnow(),
                                   late_threshold_minutes=late_threshold,
-                                  status="draft")
+                                  status="draft",
+                                  pulse_enabled=d.get("pulse_enabled") is True)
             db.session.add(s)
             db.session.flush()
             record_audit(current_user.id, "session_created", f"Session {s.id}: {s.title}",
@@ -1061,6 +1150,14 @@ def create_app():
 
     def serialize_session(s):
         can_review_locations = current_user.role in ("Instructor", "Administrator")
+        challenge = None
+        if can_review_locations and s.pulse_enabled:
+            challenge = active_pulse_challenge(s)
+        pulse_state = {
+            "enabled": bool(s.pulse_enabled),
+            "challenge_active": challenge is not None,
+            "expires_at": utc_isoformat(challenge.expires_at) if challenge else None,
+        }
         records = [{
             "id": r.id, "student": r.student.name, "student_id": r.student.student_id,
             "status": r.status, "recorded_at": utc_isoformat(r.recorded_at),
@@ -1072,11 +1169,16 @@ def create_app():
                 if r.location_check.accuracy_meters is not None else None,
                 "decision": r.location_check.instructor_decision,
             } if can_review_locations and r.location_check else None),
+            "pulse": ({
+                "result": r.pulse.result if r.pulse else "awaiting",
+                "reason": r.pulse.reason if r.pulse else None,
+            } if can_review_locations and s.pulse_enabled else None),
         } for r in s.records]
         return {"id": s.id, "title": s.title, "class_id": s.class_id, "class": s.class_.name,
                 "section": s.class_.section, "status": s.status, "session_date": s.session_date.isoformat(),
                 "end_time": utc_isoformat(s.end_time) if s.end_time else None,
                 "late_threshold_minutes": s.late_threshold_minutes,
+                "pulse": pulse_state,
                 "records": records}
 
     @app.put("/api/sessions/<int:session_id>")
@@ -1129,6 +1231,113 @@ def create_app():
         db.session.commit()
         return jsonify(qr_data)
 
+    @app.post("/api/sessions/<int:session_id>/pulse/start")
+    @roles_required("Instructor")
+    def start_pulse_challenge(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        if not s.pulse_enabled:
+            return jsonify(error="This session does not use pulse confirmation"), 409
+        if s.status != "active":
+            return jsonify(error="Pulse confirmation runs only while the session is active"), 409
+        PulseChallenge.query.filter_by(session_id=s.id, active=True).update({"active": False})
+        challenge = PulseChallenge(
+            session_id=s.id,
+            pattern=",".join(str(value) for value in pulse_pattern_for_challenge()),
+            flash_ms=app.config["PULSE_FLASH_MS"],
+            tolerance_ms=app.config["PULSE_TOLERANCE_MS"],
+            expires_at=utcnow() + timedelta(seconds=app.config["PULSE_CHALLENGE_TTL_SECONDS"]),
+            issued_by=current_user.id,
+        )
+        db.session.add(challenge)
+        record_audit(current_user.id, "pulse_challenge_issued", f"Session {s.id}",
+                     class_id=s.class_id, session_id=s.id)
+        db.session.commit()
+        return jsonify(serialize_pulse_challenge(challenge))
+
+    @app.post("/api/sessions/<int:session_id>/pulse/stop")
+    @roles_required("Instructor")
+    def stop_pulse_challenge(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        PulseChallenge.query.filter_by(session_id=s.id, active=True).update({"active": False})
+        record_audit(current_user.id, "pulse_challenge_stopped", f"Session {s.id}",
+                     class_id=s.class_id, session_id=s.id)
+        db.session.commit()
+        return jsonify(ok=True)
+
+    @app.post("/api/attendance/pulse")
+    @roles_required("Student")
+    def submit_pulse_report():
+        d = request.get_json(silent=True) or {}
+        raw = str(d.get("token", "")).strip()
+        if not raw:
+            return jsonify(error="QR token is required", reason="token_missing"), 400
+        qr = QRToken.query.filter_by(token_hash=hashlib.sha256(raw.encode()).hexdigest()).first()
+        if not qr:
+            return jsonify(error="This check-in code is not valid", reason="token_invalid"), 410
+        s = qr.session
+        record = AttendanceRecord.query.filter_by(
+            session_id=s.id, student_id=current_user.id,
+        ).first()
+        if record is None:
+            return jsonify(error="Check in first, then confirm with the camera",
+                           reason="not_checked_in"), 409
+        if not s.pulse_enabled:
+            return jsonify(error="This session does not use pulse confirmation",
+                           reason="pulse_not_enabled"), 409
+        if record.pulse is not None and record.pulse.result == "verified":
+            return jsonify(result="verified", reason=record.pulse.reason,
+                           status=record.status), 200
+
+        reported = d.get("intervals")
+        intervals = []
+        if isinstance(reported, list):
+            for value in reported[:20]:
+                try:
+                    number = int(round(float(value)))
+                except (TypeError, ValueError):
+                    continue
+                if 100 <= number <= 10000:
+                    intervals.append(number)
+        confidence = d.get("confidence")
+        try:
+            confidence = float(confidence)
+        except (TypeError, ValueError):
+            confidence = None
+        client_reason = str(d.get("reason", "")).strip()[:60] or None
+
+        challenge = active_pulse_challenge(s)
+        if challenge is None:
+            reason = client_reason or "no-active-challenge"
+            record_pulse_verification(record, "unverified", reason, intervals, confidence)
+            record.status = "Pending review"
+            result = "unverified"
+        else:
+            pattern = [int(value) for value in challenge.pattern.split(",") if value]
+            if len(intervals) < app.config["PULSE_MIN_INTERVALS"]:
+                result, reason = "unverified", client_reason or "not-enough-flashes"
+            else:
+                matched = match_pulse_pattern(intervals, pattern, challenge.tolerance_ms)
+                if matched:
+                    result, reason = "verified", "pattern-matched"
+                else:
+                    result, reason = "unverified", "pattern-mismatch"
+            record_pulse_verification(record, result, reason, intervals, confidence, challenge)
+            location_ok = record.location_check is not None \
+                and record.location_check.result == "verified"
+            if result == "verified" and location_ok:
+                record.status = attendance_status_for(s)
+            else:
+                record.status = "Pending review"
+        record_audit(current_user.id, "attendance_pulse_reported",
+                     f"Session {s.id}: {result} ({reason})",
+                     class_id=s.class_id, session_id=s.id, subject_user_id=current_user.id)
+        db.session.commit()
+        return jsonify(result=result, reason=reason, status=record.status), 200
+
     @app.post("/api/sessions/<int:session_id>/end")
     @roles_required("Instructor")
     def end_session(session_id):
@@ -1167,6 +1376,15 @@ def create_app():
             payload["session"] = {
                 "id": s.id, "title": s.title, "class": s.class_.name,
                 "section": s.class_.section, "status": s.status,
+            }
+            record = AttendanceRecord.query.filter_by(
+                session_id=s.id, student_id=current_user.id
+            ).first()
+            payload["pulse"] = {
+                "enabled": bool(s.pulse_enabled),
+                "challenge_active": active_pulse_challenge(s) is not None,
+                "flash_ms": app.config["PULSE_FLASH_MS"],
+                "result": (record.pulse.result if record is not None and record.pulse else None),
             }
         if s.status == "ended" or (s.end_time is not None and s.end_time <= now):
             payload["state"] = "session_ended"
@@ -1243,7 +1461,9 @@ def create_app():
         if existing:
             return jsonify(error="Attendance has already been recorded for this session",
                            reason="already_recorded", status=existing.status), 409
-        if location_result == "verified":
+        if s.pulse_enabled:
+            status = "Pending review"
+        elif location_result == "verified":
             status = attendance_status_for(s, now)
         else:
             status = "Pending review"
@@ -1256,11 +1476,18 @@ def create_app():
             distance_meters=distance,
             accuracy_meters=accuracy,
         ))
+        if s.pulse_enabled:
+            record_pulse_verification(
+                record, "awaiting",
+                "awaiting-pulse" if location_result == "verified" else "location-and-pulse-pending",
+                challenge=active_pulse_challenge(s),
+            )
         record_audit(current_user.id, "attendance_recorded",
                      f"Session {s.id}: {status} ({location_result})",
                      class_id=s.class_id, session_id=s.id, subject_user_id=current_user.id)
         db.session.commit()
         return jsonify(ok=True, status=status, location_result=location_result,
+                       pulse_required=bool(s.pulse_enabled),
                        distance_meters=round(distance, 1) if distance is not None else None)
 
     @app.post("/api/sessions/<int:session_id>/attendance")
@@ -1598,6 +1825,7 @@ def create_app():
         db.create_all()
         ensure_class_year_level_column()
         ensure_enrollment_status_column()
+        ensure_session_pulse_column()
     return app
 
 

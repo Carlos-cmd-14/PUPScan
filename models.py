@@ -115,6 +115,7 @@ class AttendanceSession(db.Model):
     duration_minutes = db.Column(db.Integer, default=60, nullable=False)
     late_threshold_minutes = db.Column(db.Integer, default=15, nullable=False)
     status = db.Column(db.String(20), default="draft", nullable=False)
+    pulse_enabled = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     class_ = db.relationship("Class", back_populates="sessions")
     instructor = db.relationship("User")
@@ -168,6 +169,10 @@ class AttendanceRecord(db.Model):
     location_check = db.relationship(
         "AttendanceLocationCheck", back_populates="record", uselist=False,
         cascade="all, delete-orphan"
+    )
+    pulse = db.relationship(
+        "PulseVerification", uselist=False, cascade="all, delete-orphan",
+        foreign_keys="PulseVerification.record_id",
     )
     __table_args__ = (
         db.UniqueConstraint("session_id", "student_id", name="uq_attendance_record"),
@@ -227,6 +232,52 @@ class PulseEvent(db.Model):
     )
     sequence = db.Column(db.Integer, nullable=False)
     scheduled_at = db.Column(db.DateTime, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class PulseChallenge(db.Model):
+    """One flash rhythm, issued server side and shown only on the instructor's screen.
+
+    The pattern is the secret: it is pushed to the authenticated instructor page
+    and never to a student, so it can only be obtained by seeing the screen.
+    """
+
+    id = db.Column(db.Integer, primary_key=True)
+    session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    pattern = db.Column(db.String(120), nullable=False)
+    flash_ms = db.Column(db.Integer, default=350, nullable=False)
+    tolerance_ms = db.Column(db.Integer, default=90, nullable=False)
+    active = db.Column(db.Boolean, default=True, nullable=False)
+    issued_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    issued_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+
+
+class PulseVerification(db.Model):
+    """What a student's camera reported, and what the server made of it."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    record_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_record.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    session_id = db.Column(
+        db.Integer,
+        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    student_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False)
+    challenge_id = db.Column(db.Integer, db.ForeignKey("pulse_challenge.id", ondelete="SET NULL"))
+    result = db.Column(db.String(20), nullable=False)
+    reason = db.Column(db.String(80))
+    intervals = db.Column(db.String(200))
+    confidence = db.Column(db.Float)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
