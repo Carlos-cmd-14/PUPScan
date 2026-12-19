@@ -1656,7 +1656,8 @@ def create_app():
             "expires_at": utc_isoformat(challenge.expires_at) if challenge else None,
         }
         records = [{
-            "id": r.id, "student": r.student.name, "student_id": r.student.student_id,
+            "id": r.id, "student": r.student.name, "user_id": r.student_id,
+            "student_id": r.student.student_id,
             "status": r.status, "recorded_at": utc_isoformat(r.recorded_at),
             "location": ({
                 "result": r.location_check.result,
