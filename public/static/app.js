@@ -1499,7 +1499,7 @@ function sortLiveRecords(records) {
 }
 
 function liveRecordsMarkup(records, selectedIds = new Set(), options = {}, page = 1) {
-  if (!records.length) return `<p class="muted">No records available.</p>`;
+  if (!records.length) return `<div class="empty-state empty-state-compact">${brandMarkMarkup(18)}<p>No records in this session yet.</p></div>`;
   const selectable = options.selectable !== false;
   const ordered = sortLiveRecords(records);
   const slice = pageSlice(ordered, page);
@@ -2721,7 +2721,7 @@ async function renderReports(main, prefill) {
             <option value="Pending review">Pending review</option>
           </select></label>
           <label>Overview <span class="field-optional">Optional</span><textarea name="overview" id="reportOverview" rows="4" maxlength="500" placeholder="Add a short note about this report"></textarea></label>
-          <div class="report-actions"><button class="primary" type="submit" ${classes.length?"":"disabled"}>Download filtered CSV</button><button class="secondary" id="printReport" type="button">Print overview</button></div>
+          <div class="report-actions"><button class="primary" type="submit" ${classes.length?"":"disabled"}>Download filtered CSV</button><button class="secondary" id="printReport" type="button">Print overview</button><button class="secondary" id="openMasterList" type="button">Open master list</button></div>
           ${classes.length?"":'<p class="muted">No subjects are available for your account.</p>'}
         </form>
       </section>
@@ -2779,6 +2779,17 @@ async function renderReports(main, prefill) {
   );
   updateReportPreview();
   document.querySelector("#printReport").onclick=()=>window.print();
+  document.querySelector("#openMasterList").onclick=()=>{
+    // The master list is a document with its own address, so it opens as a page
+    // rather than being assembled in the app: same filters, printable, no chrome.
+    const params=new URLSearchParams();
+    if(subjectSelect.value)params.set("class_id",subjectSelect.value);
+    if(dateInput.value)params.set("from",dateInput.value);
+    if(toInput.value)params.set("to",toInput.value);
+    if(statusInput.value)params.set("status",statusInput.value);
+    if(!params.get("class_id"))return toast("Choose a subject first");
+    window.location.href=`/reports/master-list?${params.toString()}`;
+  };
   form.onsubmit=async event=>{
     event.preventDefault();
     const data=Object.fromEntries(new FormData(form));
