@@ -97,7 +97,86 @@ function toast(message, type = "error") {
   window.toastTimer = setTimeout(() => el.classList.add("hidden"), 3200);
 }
 
+// A confirmation that deserves more than a toast: check-in results, session
+// endings and the states where a student needs to know what to do next.
+// It never blocks the page: the card takes taps, everything else passes
+// through, and it dismisses itself.
+let resultCardTimer = null;
+let resultCardReturnFocus = null;
+function resultCardDismiss() {
+  const host = document.querySelector("#resultCardHost");
+  clearTimeout(resultCardTimer);
+  resultCardTimer = null;
+  document.removeEventListener("keydown", resultCardKey);
+  document.removeEventListener("click", resultCardOutside, true);
+  if (!host) return;
+  host.classList.add("result-card-host--leaving");
+  const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const remove = () => host.remove();
+  if (reduce) remove(); else setTimeout(remove, 170);
+  if (resultCardReturnFocus && resultCardReturnFocus.isConnected) {
+    try { resultCardReturnFocus.focus({ preventScroll: true }); } catch (error) { /* ignore */ }
+  }
+  resultCardReturnFocus = null;
+}
+function resultCardKey(event) {
+  if (event.key === "Escape") resultCardDismiss();
+}
+function resultCardOutside(event) {
+  const host = document.querySelector("#resultCardHost");
+  if (host && !host.contains(event.target)) resultCardDismiss();
+}
+function showResultCard(options) {
+  const opts = options || {};
+  const tone = opts.tone === "warning" || opts.tone === "neutral" ? opts.tone : "success";
+  const timeout = Number.isFinite(opts.timeout) ? opts.timeout : 6500;
+  resultCardDismiss();
+  resultCardReturnFocus = document.activeElement;
+  const rows = (opts.rows || []).filter(row => row && row.value);
+  const tick = tone === "success" ? "\u2713" : "!";
+  const host = document.createElement("div");
+  host.id = "resultCardHost";
+  host.className = "result-card-host";
+  host.innerHTML = `<section class="result-card result-card--${tone}" role="dialog" aria-modal="false" aria-labelledby="resultCardTitle" aria-describedby="resultCardText" style="--result-card-timeout:${timeout}ms">
+    <div class="result-card-icon" aria-hidden="true">${tick}</div>
+    <h2 id="resultCardTitle"></h2>
+    <p class="result-card-text" id="resultCardText"></p>
+    ${rows.length ? `<ul class="result-card-rows">${rows.map(() => `<li><span class="result-card-row-label"></span><span class="result-card-row-value"></span><span class="result-card-tick" aria-hidden="true">${tick}</span></li>`).join("")}</ul>` : ""}
+    <button class="result-card-primary" type="button"></button>
+    <button class="result-card-secondary" type="button" hidden></button>
+    <div class="result-card-progress" aria-hidden="true"></div>
+  </section>`;
+  host.querySelector("#resultCardTitle").textContent = opts.title || "Done";
+  host.querySelector("#resultCardText").textContent = opts.message || "";
+  host.querySelectorAll(".result-card-rows li").forEach((li, index) => {
+    li.querySelector(".result-card-row-label").textContent = rows[index].label || "";
+    li.querySelector(".result-card-row-value").textContent = rows[index].value;
+  });
+  const primary = host.querySelector(".result-card-primary");
+  primary.textContent = opts.primary || "Done";
+  primary.onclick = resultCardDismiss;
+  const secondary = host.querySelector(".result-card-secondary");
+  if (opts.secondary) {
+    secondary.hidden = false;
+    secondary.textContent = opts.secondary.label || "Close";
+    secondary.onclick = () => {
+      resultCardDismiss();
+      if (opts.secondary.onClick) opts.secondary.onClick();
+    };
+  }
+  document.body.appendChild(host);
+  document.addEventListener("keydown", resultCardKey);
+  document.addEventListener("click", resultCardOutside, true);
+  // Focus the card itself, not the button, so a keyboard user lands inside it
+  // and Tab reaches Done without drawing a focus ring on load.
+  const surface = host.querySelector(".result-card");
+  surface.setAttribute("tabindex", "-1");
+  try { surface.focus({ preventScroll: true }); } catch (error) { /* ignore */ }
+  resultCardTimer = setTimeout(resultCardDismiss, timeout);
+}
+
 function esc(value) {
+
   const div = document.createElement("div");
   div.textContent = value == null ? "" : String(value);
   return div.innerHTML;
@@ -256,17 +335,40 @@ function renderCheckIn(token) {
         renderPulseCapture(token, action, status, { flashMs: 350 });
         return;
       }
-      status.textContent = result.status === "Pending review"
-        ? `Attendance submitted for instructor review (location ${result.location_result}).`
-        : `Attendance recorded: ${result.status}.`;
-      if (locationError) status.textContent += ` ${locationError}`;
+      const pending = result.status === "Pending review";
+      const classText = (document.querySelector("#checkInDetail") || {}).textContent || "";
+      showResultCard({
+        tone: pending ? "warning" : "success",
+        title: pending ? "Check-in sent for review" : "You're checked in",
+        message: pending
+          ? "Your location was inconclusive, so your instructor will confirm it. Nothing is lost."
+          : "Your attendance is recorded for this session.",
+        rows: [
+          { label: "Class", value: classText },
+          { label: "Time", value: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) },
+          { label: "Status", value: result.status },
+        ],
+        primary: "Done",
+      });
+      status.textContent = locationError || "";
     } catch (error) {
       if (error.reason === "already_recorded") {
         button.remove();
-        status.textContent = `You are already checked in for this session. Recorded status: ${error.data && error.data.status ? error.data.status : "recorded"}.`;
+        showResultCard({
+          tone: "neutral",
+          title: "You're already checked in",
+          message: "This session already has your attendance. Nothing else to do.",
+          rows: [{ label: "Status", value: (error.data && error.data.status) || "Recorded" }],
+          primary: "Done",
+        });
       } else if (CHECK_IN_MESSAGES[error.reason]) {
         button.remove();
-        status.textContent = CHECK_IN_MESSAGES[error.reason];
+        showResultCard({
+          tone: "warning",
+          title: "This check-in did not go through",
+          message: CHECK_IN_MESSAGES[error.reason],
+          primary: "Done",
+        });
       } else {
         button.disabled = false;
         status.textContent = error.message;
@@ -1113,7 +1215,7 @@ async function renderSessions(main, liveOnly=false) {
     try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
   });
   document.querySelectorAll("[data-monitor]").forEach(b=>b.onclick=()=>renderLiveMonitor(main,Number(b.dataset.monitor)));
-  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});toast(result.absent_recorded?`Session ended. ${result.absent_recorded} student${result.absent_recorded===1?"":"s"} marked absent.`:"Session ended", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
+  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
 async function renderLiveMonitor(main, sessionId, qrPayload) {
@@ -1190,7 +1292,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       manualRecordButton.disabled=false;
     }
   };
-  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast(result.absent_recorded?`Session ended. ${result.absent_recorded} student${result.absent_recorded===1?"":"s"} marked absent.`:"Session ended", "success");navigate("Attendance Sessions");}};
+  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});navigate("Attendance Sessions");}};
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");
   const selectionCount=document.querySelector("#bulkSelectionCount");
@@ -1330,7 +1432,20 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){setLiveRecords(item.records);}},3000);
 }
 
+let attendanceLocationCache = null;
+let attendanceLocationAsked = false;
+
+// The scanner asks once, when the camera starts. The check-in reuses that
+// answer instead of prompting a second time.
 function getAttendanceLocation() {
+  if (attendanceLocationCache) return Promise.resolve(attendanceLocationCache);
+  return readAttendanceLocation().then(result => {
+    attendanceLocationCache = result;
+    return result;
+  });
+}
+
+function readAttendanceLocation() {
   if (!window.isSecureContext) {
     return Promise.resolve({
       position: null,
@@ -1556,12 +1671,7 @@ function renderScanner(main) {
         <p id="scanMessage" class="scan-status" role="status">Camera not started. Start the camera when your instructor is ready.</p>
       </section>
       <aside class="scanner-info">
-        <section class="panel"><h2>Location check</h2>
-          <p>Check location access here, or allow the prompt after scanning. PUPScan saves distance and accuracy, not your raw coordinates.</p>
-          <button id="checkLocationAccess" class="secondary" type="button">Check location access</button>
-          <p id="locationAccessMessage" class="muted" role="status">Location access has not been checked.</p>
-          <div class="scanner-info-note"><strong>Good to know</strong><span>If location is unavailable or inconclusive, your attendance goes to your instructor for review.</span></div>
-        </section>
+        <div class="scanner-info-note"><strong>Good to know</strong><span>Location is asked for when you start the camera. If it is unavailable or inconclusive, your attendance goes to your instructor for review.</span></div>
         <section class="panel pulse-info"><h2>Optional light sync</h2>
           <p id="pulseMessage" class="muted" role="status">Light sync connects during an active session. It may flash your screen; avoid it if you are sensitive to flashing lights.</p>
         </section>
@@ -1569,19 +1679,25 @@ function renderScanner(main) {
     </div>
   </div>`;
   let scanInProgress=false;
-  document.querySelector("#checkLocationAccess").onclick=async event=>{
-    const button=event.currentTarget;
-    const status=document.querySelector("#locationAccessMessage");
-    button.disabled=true;
-    status.textContent="Requesting location permission…";
-    const result=await getAttendanceLocation();
-    status.textContent=result.error||"Location access is working. Your coordinates are not saved.";
-    button.disabled=false;
-  };
+
   document.querySelector("#startScanner").onclick=async event=>{
     const button=event.currentTarget;
     const message=document.querySelector("#scanMessage");
     button.disabled=true;
+
+    if (!attendanceLocationAsked) {
+      attendanceLocationAsked = true;
+      message.textContent="Turn on location so your instructor can confirm you were in class. PUPScan saves distance and accuracy, not your raw coordinates.";
+      await new Promise(resolve => setTimeout(resolve, 600));
+      const locationAnswer = await getAttendanceLocation();
+      if (locationAnswer.error) {
+        message.textContent="Location is off, so your instructor will review this check-in. You can still scan.";
+        await new Promise(resolve => setTimeout(resolve, 1100));
+      } else {
+        message.textContent="Location ready.";
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+    }
     message.textContent="Checking camera access… respond to any browser permission prompt.";
     try {
       if(!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
