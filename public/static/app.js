@@ -17,6 +17,7 @@ const CHECK_IN_MESSAGES = {
   session_ended: "This attendance session has ended, so it can no longer record attendance.",
   session_not_started: "This attendance session has not started yet. Try again once your instructor starts it.",
   code_expired: "This code has expired. Ask your instructor to refresh the code and scan the new one.",
+  code_rotated: "That code just changed. Scan the new code on your instructor's screen.",
   not_enrolled: "You are not enrolled in this class, so attendance cannot be recorded for you.",
 };
 const externalScriptLoads = new Map();
@@ -284,6 +285,7 @@ function renderCheckIn(token) {
       : "Sign in with your student account to use this check-in link.";
     return;
   }
+  let ticket = "";
   const loadStatus = async () => {
     let info;
     try {
@@ -295,6 +297,7 @@ function renderCheckIn(token) {
       document.querySelector("#retryCheckIn").onclick = loadStatus;
       return;
     }
+    if (info.ticket) ticket = info.ticket;
     const info2 = info.session;
     const sessionText = info2 ? `${info2.title} · ${info2.class} · ${info2.section}` : "";
     detail.textContent = sessionText;
@@ -306,7 +309,7 @@ function renderCheckIn(token) {
     if (info.state === "already_recorded") {
       if (info.pulse && info.pulse.enabled && info.pulse.result !== "verified") {
         status.textContent = "Your check-in is saved. Confirm with your camera to finish.";
-        renderPulseCapture(token, action, status, { flashMs: info.pulse.flash_ms || 350 });
+        renderPulseCapture(token, action, status, { flashMs: info.pulse.flash_ms || 350, ticket });
         return;
       }
       if (info.pulse && info.pulse.result === "verified") {
@@ -327,12 +330,13 @@ function renderCheckIn(token) {
     try {
       const result = await api("/api/attendance/scan", {
         method: "POST",
-        body: JSON.stringify({ token, location: position }),
+        body: JSON.stringify({ token, ticket, location: position }),
       });
+      if (result.ticket) ticket = result.ticket;
       button.remove();
       if (result.pulse_required) {
         status.textContent = "Check-in saved. One more step: confirm with your camera.";
-        renderPulseCapture(token, action, status, { flashMs: 350 });
+        renderPulseCapture(token, action, status, { flashMs: 350, ticket });
         return;
       }
       const pending = result.status === "Pending review";
@@ -527,12 +531,13 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${themeToggleMarkup()}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}${themeToggleMarkup()}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
   loadProfileAvatar();
   bindThemeToggles();
+  bindNotifications();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
   document.querySelector("#logoutButton").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
@@ -548,6 +553,168 @@ function renderShell() {
     button.setAttribute("aria-expanded", String(isOpen));
   };
   navigate(page);
+}
+
+// Notifications: a fixed button in the header, never a place in the sidebar.
+// Everything it shows is derived from records the instructor already owns.
+let notifState = { items: [], unread: 0, open: false };
+let notifDocBound = false;
+
+function notificationsButtonMarkup() {
+  return `<div class="notif-host">
+    <button id="notifButton" class="notif-button" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel" aria-label="Notifications">
+      <span class="notif-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span>
+      <span id="notifBadge" class="notif-badge" hidden></span>
+    </button>
+    <section id="notifPanel" class="notif-panel" aria-label="Notifications" tabindex="-1" hidden></section>
+  </div>`;
+}
+
+function notifTimeLabel(iso) {
+  const when = new Date(iso);
+  if (isNaN(when.getTime())) return "";
+  const now = new Date();
+  const time = when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return when.toDateString() === now.toDateString()
+    ? time
+    : `${when.toLocaleDateString([], { month: "short", day: "numeric" })} · ${time}`;
+}
+
+function renderNotifBadge() {
+  const badge = document.querySelector("#notifBadge");
+  const button = document.querySelector("#notifButton");
+  if (!badge || !button) return;
+  const count = notifState.unread;
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.hidden = count === 0;
+  button.classList.toggle("notif-button-unread", count > 0);
+  button.setAttribute("aria-label", count ? `Notifications, ${count} unread` : "Notifications");
+}
+
+function notifPanelMarkup() {
+  const items = notifState.items;
+  if (!items.length) {
+    return `<div class="notif-panel-head"><strong>Notifications</strong></div>
+      <p class="notif-empty">Nothing needs your attention right now.</p>`;
+  }
+  return `<div class="notif-panel-head"><strong>Notifications</strong><span>${items.length} item${items.length === 1 ? "" : "s"}</span></div>
+    <ul class="notif-list">${items.map(item => `<li>
+      <button type="button" class="notif-item ${item.read ? "" : "notif-item-unread"}" data-notif-key="${esc(item.key)}" data-notif-kind="${esc(item.kind)}" data-notif-session="${item.session_id}"${item.record_id ? ` data-notif-record="${item.record_id}"` : ""}${item.class_id ? ` data-notif-class="${item.class_id}"` : ""}${item.session_date ? ` data-notif-date="${esc(item.session_date)}"` : ""}>
+        <span class="notif-item-mark" aria-hidden="true"></span>
+        <span class="notif-item-body">
+          <strong class="notif-item-title">${esc(item.title)}</strong>
+          <span class="notif-item-detail">${esc(item.detail)}</span>
+          <span class="notif-item-time">${esc(notifTimeLabel(item.time))}</span>
+        </span>
+      </button>
+    </li>`).join("")}</ul>`;
+}
+
+function renderNotifPanel() {
+  const panel = document.querySelector("#notifPanel");
+  if (!panel) return;
+  panel.innerHTML = notifPanelMarkup();
+  panel.querySelectorAll("[data-notif-key]").forEach(button => {
+    button.onclick = () => openNotificationTarget(button);
+  });
+}
+
+async function loadNotifications(silent) {
+  try {
+    const data = await api("/api/notifications", { method: "GET" });
+    notifState.items = Array.isArray(data.items) ? data.items : [];
+    notifState.unread = Number(data.unread) || 0;
+    renderNotifBadge();
+    if (notifState.open) renderNotifPanel();
+  } catch (error) {
+    if (!silent) toast(error.message);
+  }
+}
+
+async function markNotificationsSeen() {
+  const unreadKeys = notifState.items.filter(item => !item.read).map(item => item.key);
+  if (!unreadKeys.length) return;
+  try {
+    await api("/api/notifications/seen", { method: "POST", body: JSON.stringify({ keys: unreadKeys }) });
+    notifState.items = notifState.items.map(item => ({ ...item, read: true }));
+    notifState.unread = 0;
+    renderNotifBadge();
+    if (notifState.open) renderNotifPanel();
+  } catch (error) {
+    // The badge stays as it was; nothing is lost, and it never claims to be read.
+  }
+}
+
+async function openNotifPanel() {
+  const panel = document.querySelector("#notifPanel");
+  const button = document.querySelector("#notifButton");
+  if (!panel || !button) return;
+  notifState.open = true;
+  panel.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  renderNotifPanel();
+  panel.focus();
+  await loadNotifications(true);
+  markNotificationsSeen();
+}
+
+function closeNotifPanel(returnFocus) {
+  const panel = document.querySelector("#notifPanel");
+  const button = document.querySelector("#notifButton");
+  if (!panel || !button) return;
+  notifState.open = false;
+  panel.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+  if (returnFocus) button.focus();
+}
+
+function bindNotifications() {
+  const button = document.querySelector("#notifButton");
+  notifState = { items: [], unread: 0, open: false };
+  if (!button) return;
+  button.onclick = event => {
+    event.stopPropagation();
+    if (notifState.open) closeNotifPanel(true);
+    else openNotifPanel();
+  };
+  if (!notifDocBound) {
+    notifDocBound = true;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && notifState.open) {
+        event.preventDefault();
+        closeNotifPanel(true);
+      }
+    });
+    document.addEventListener("click", event => {
+      if (!notifState.open) return;
+      if (event.target.closest && event.target.closest(".notif-host")) return;
+      closeNotifPanel(false);
+    });
+  }
+  loadNotifications(true);
+}
+
+function openNotificationTarget(button) {
+  const kind = button.dataset.notifKind;
+  const sessionId = Number(button.dataset.notifSession);
+  const recordId = button.dataset.notifRecord ? Number(button.dataset.notifRecord) : null;
+  closeNotifPanel(false);
+  if (kind === "absent") {
+    navigate("Reports", {
+      reportPrefill: { classId: Number(button.dataset.notifClass), date: button.dataset.notifDate },
+    });
+    return;
+  }
+  navigate("Attendance Sessions", { monitorSession: sessionId, focusRecord: recordId });
+}
+
+function highlightLiveRecord(recordId) {
+  const row = document.querySelector(`[data-record-row="${recordId}"]`);
+  if (!row) return;
+  row.classList.add("record-highlight");
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  row.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+  setTimeout(() => row.classList.remove("record-highlight"), 6000);
 }
 
 function initials(name) {
@@ -571,8 +738,10 @@ function subjectInitials(name) {
     .toUpperCase();
   return [acronym, ...trailingNumbers].filter(Boolean).join(" ") || String(name || "");
 }
-function navigate(name) {
+function navigate(name, options) {
+  const opts = options || {};
   page = name;
+  stopQrRotation();
   if (scanner) { scanner.clear().catch(() => {}); scanner = null; }
   if (document.querySelector(".sidebar")) {
     document.querySelectorAll(".nav-item").forEach(n => n.classList.toggle("active", n.dataset.page === name));
@@ -586,16 +755,25 @@ function navigate(name) {
   else if (name === "Students" || name === "Instructors") renderUsers(main, name === "Students" ? "Student" : "Instructor");
   else if (name === "Classes" || name === "My Classes") renderClasses(main);
   else if (name === "Monitoring" && currentUser.role === "Administrator") renderAdminMonitoring(main);
-  else if (name === "Attendance Sessions") renderSessions(main);
+  else if (name === "Attendance Sessions") {
+    if (opts.monitorSession) {
+      renderLiveMonitor(main, opts.monitorSession, null, opts.focusRecord)
+        .then(() => { if (opts.focusRecord) highlightLiveRecord(opts.focusRecord); })
+        .catch(error => toast(error.message));
+    } else {
+      renderSessions(main);
+    }
+  }
   else if (name === "Live Attendance") renderSessions(main, true);
   else if (name === "Scan Attendance") renderScanner(main);
   else if (name === "My Attendance") renderMyAttendance(main);
-  else if (name === "Reports") renderReports(main);
+  else if (name === "Reports") renderReports(main, opts.reportPrefill);
   else if (name === "Activity Log") renderActivityLog(main);
   else if (name === "Feedback") renderFeedback(main);
   else if (name === "Notifications") renderNotifications(main);
   else main.innerHTML = `<section class="panel"><h2>${esc(name)}</h2><p class="muted">No recent activity.</p></section>`;
   document.querySelector(".sidebar")?.classList.remove("open");
+  if (currentUser && currentUser.role === "Instructor") loadNotifications(true);
   const menuButton=document.querySelector("#menuButton");
   if(menuButton){
     menuButton.textContent="☰";
@@ -851,7 +1029,7 @@ function liveRecordsMarkup(records, selectedIds = new Set()) {
         : location && location.decision ? esc(location.decision === "allow" ? "Allowed" : "Denied") : "Not reviewed";
       const pulseLabels = { verified: "Confirmed", unverified: "Not confirmed", invalid: "Invalid", awaiting: "Waiting" };
       const pulse = r.pulse ? (pulseLabels[r.pulse.result] || r.pulse.result) : "Not used";
-      return `<tr><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(pulse)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+      return `<tr data-record-row="${r.id}"><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(pulse)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
     }).join("")}</tbody></table></div>`;
 }
 
@@ -1218,14 +1396,70 @@ async function renderSessions(main, liveOnly=false) {
   document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
+let qrRotation = null;
+
+function stopQrRotation() {
+  if (!qrRotation) return;
+  clearInterval(qrRotation.tick);
+  clearInterval(qrRotation.poll);
+  qrRotation = null;
+}
+
+function startQrRotation(sessionId) {
+  stopQrRotation();
+  const container = document.querySelector("#sessionQrContainer");
+  const countdown = document.querySelector("#sessionQrCountdown");
+  if (!container) return;
+  const state = { token: "", secondsLeft: 0, receivedAt: Date.now() };
+
+  const paint = () => {
+    if (!document.body.contains(container)) { stopQrRotation(); return; }
+    if (!countdown) return;
+    const remaining = Math.max(0, state.secondsLeft - (Date.now() - state.receivedAt) / 1000);
+    countdown.textContent = remaining > 0.05
+      ? `New code in ${Math.ceil(remaining)}s`
+      : "Changing the code…";
+  };
+
+  const poll = async () => {
+    try {
+      const data = await api(`/api/sessions/${sessionId}/qr`, { method: "GET" });
+      if (!document.body.contains(container)) { stopQrRotation(); return; }
+      if (data.token && data.token !== state.token) {
+        state.token = data.token;
+        let image = document.querySelector("#sessionQrImage");
+        if (!image) {
+          image = document.createElement("img");
+          image.className = "session-qr";
+          image.id = "sessionQrImage";
+          image.alt = "Session QR code";
+          container.replaceChildren(image);
+        }
+        image.src = data.qr;
+      }
+      state.secondsLeft = data.seconds_left;
+      state.receivedAt = Date.now();
+      paint();
+    } catch (error) {
+      if (error.status === 409) {
+        stopQrRotation();
+        if (countdown) countdown.textContent = "";
+      }
+    }
+  };
+
+  qrRotation = { tick: setInterval(paint, 250), poll: setInterval(poll, 2000) };
+  poll();
+}
+
 async function renderLiveMonitor(main, sessionId, qrPayload) {
   let sessions=await api("/api/sessions",{method:"GET"});
   let s=sessions.find(x=>x.id===sessionId);
   const qrImage=qrPayload&&qrPayload.qr?qrPayload.qr:"";
   const selectedRecordIds = new Set();
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
-    <div id="sessionQrContainer">${qrImage?`<img class="session-qr" src="${qrImage}" alt="Session QR code">`:`<p class="muted">${s.status==="active"?"No code is on screen yet. Create one when you are ready to show it.":"QR code is available only while the session is active."}</p>`}</div>
-    ${s.status==="active"?'<p id="sessionQrExpiry" class="muted"></p><button id="refreshSessionQr" class="secondary" type="button">Create a new code</button>':""}
+    <div id="sessionQrContainer">${qrImage?`<img class="session-qr" id="sessionQrImage" src="${qrImage}" alt="Session QR code">`:`<p class="muted" id="sessionQrPlaceholder">${s.status==="active"?"Loading the live code…":"QR code is available only while the session is active."}</p>`}</div>
+    ${s.status==="active"?'<p id="sessionQrCountdown" class="session-qr-countdown" role="status"></p><p class="muted session-qr-note">The code changes every few seconds. Students scan it straight from this screen.</p>':""}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
     <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
       <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
@@ -1237,31 +1471,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       ${s.pulse&&s.pulse.enabled?`<p class="muted">Press Flash the screen and keep this window full screen. The rhythm repeats until it expires, so students can check in at any moment and catch it. Students tap Check in on the link, then Start camera, and point the phone here. Avoid using if you are sensitive to flashing lights.</p>
       <div class="session-actions"><button id="startPulseChallenge" class="primary" type="button">Flash the screen</button><button id="stopPulseChallenge" class="secondary" type="button">Stop</button></div>
       <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Press Flash the screen when you are ready."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
-  const qrExpiryNote=document.querySelector("#sessionQrExpiry");
-  function showQrExpiry(expiresAt) {
-    if(!qrExpiryNote)return;
-    qrExpiryNote.textContent=expiresAt?`This code expires at ${new Date(expiresAt).toLocaleTimeString()}.`:"";
-  }
-  showQrExpiry(qrPayload&&qrPayload.expires_at);
-  const refreshQrButton=document.querySelector("#refreshSessionQr");
-  if(refreshQrButton)refreshQrButton.onclick=async()=>{
-    if(!confirm("Create a new code? The code currently on screen stops working."))return;
-    refreshQrButton.disabled=true;
-    try {
-      const data=await api(`/api/sessions/${sessionId}/qr`,{method:"POST",body:"{}"});
-      const image=document.createElement("img");
-      image.className="session-qr";
-      image.alt="Session QR code";
-      image.src=data.qr;
-      document.querySelector("#sessionQrContainer").replaceChildren(image);
-      showQrExpiry(data.expires_at);
-      toast("New code created", "success");
-    } catch(error) {
-      toast(error.message);
-    } finally {
-      refreshQrButton.disabled=false;
-    }
-  };
+  if (s.status === "active") startQrRotation(sessionId);
   const manualStudentSelect=document.querySelector("#manualStudent");
   const manualRecordButton=document.querySelector("#manualRecord");
   api(`/api/classes/${s.class_id}/students`,{method:"GET"}).then(students=>{
@@ -1488,7 +1698,7 @@ const PULSE_LOOP_PAUSE_MS = 1500;
 // Watches an already-open camera for the instructor's rhythm. Used by the link
 // path (which opens its own camera) and by the in-app scanner (which is already
 // looking at the screen), so a student never meets a second permission prompt.
-async function watchPulseRhythm({ video, token, status, flashMs, reason }) {
+async function watchPulseRhythm({ video, token, ticket, status, flashMs, reason }) {
   const startedAt = performance.now();
   let flashingNow = false;
   const ticker = setInterval(() => {
@@ -1502,7 +1712,10 @@ async function watchPulseRhythm({ video, token, status, flashMs, reason }) {
 
   const pollId = setInterval(async () => {
     try {
-      const info = await api(`/api/attendance/check-in?token=${encodeURIComponent(token)}`, { method: "GET" });
+      const query = ticket
+        ? `ticket=${encodeURIComponent(ticket)}`
+        : `token=${encodeURIComponent(token)}`;
+      const info = await api(`/api/attendance/check-in?${query}`, { method: "GET" });
       const pulse = info.pulse || {};
       const issuedAt = pulse.challenge_issued_at ? new Date(pulse.challenge_issued_at).getTime() : 0;
       const windowMs = (pulse.rhythm_ms || 0) + 4000;
@@ -1573,6 +1786,7 @@ async function watchPulseRhythm({ video, token, status, flashMs, reason }) {
       method: "POST",
       body: JSON.stringify({
         token,
+        ticket,
         intervals: detection.intervals,
         confidence: detection.confidence,
         reason: detection.reason || reason,
@@ -1591,6 +1805,7 @@ function pulseResultText(result) {
 
 function renderPulseCapture(token, action, status, options) {
   const flashMs = (options && options.flash_ms) || (options && options.flashMs) || 350;
+  const ticket = (options && options.ticket) || "";
   const retry = () => renderPulseCapture(token, action, status, options);
   const finish = result => {
     action.innerHTML = "";
@@ -1607,7 +1822,7 @@ function renderPulseCapture(token, action, status, options) {
     const button = event.currentTarget;
     button.disabled = true;
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      finish(await reportFailure(token, "camera-unavailable"));
+      finish(await reportFailure(token, "camera-unavailable", ticket));
       return;
     }
     let stream = null;
@@ -1618,7 +1833,7 @@ function renderPulseCapture(token, action, status, options) {
       });
     } catch (error) {
       const denied = error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError");
-      finish(await reportFailure(token, denied ? "camera-permission-denied" : "camera-unavailable"));
+      finish(await reportFailure(token, denied ? "camera-permission-denied" : "camera-unavailable", ticket));
       return;
     }
     const instruction = document.querySelector("#pulseInstruction");
@@ -1630,7 +1845,7 @@ function renderPulseCapture(token, action, status, options) {
     let result;
     try {
       await video.play();
-      result = await watchPulseRhythm({ video, token, status, flashMs });
+      result = await watchPulseRhythm({ video, token, ticket, status, flashMs });
     } finally {
       stream.getTracks().forEach(track => track.stop());
     }
@@ -1638,11 +1853,11 @@ function renderPulseCapture(token, action, status, options) {
   };
 }
 
-async function reportFailure(token, reason) {
+async function reportFailure(token, reason, ticket) {
   try {
     return await api("/api/attendance/pulse", {
       method: "POST",
-      body: JSON.stringify({ token, intervals: [], confidence: 0, reason }),
+      body: JSON.stringify({ token, ticket, intervals: [], confidence: 0, reason }),
     });
   } catch (error) {
     return { result: "unverified", reason: error.reason || "report-failed" };
@@ -1814,7 +2029,7 @@ async function renderMyAttendance(main) {
   main.innerHTML=`<section class="panel"><div class="panel-head"><h2>My attendance history</h2><span class="chip">${esc(d.percentage+"% attendance")}</span></div>${table(["Class","Status","Recorded"],d.records.map(r=>[r.class,r.status,new Date(r.time).toLocaleString()]))}</section>`;
 }
 
-async function renderReports(main) {
+async function renderReports(main, prefill) {
   const [classes,sessions]=await Promise.all([
     api("/api/classes",{method:"GET"}),
     api("/api/sessions",{method:"GET"}),
@@ -1846,6 +2061,10 @@ async function renderReports(main) {
   const dateInput=document.querySelector("#reportDate");
   const overviewInput=document.querySelector("#reportOverview");
   const preview=document.querySelector("#reportPreview");
+  if (prefill && prefill.classId) {
+    subjectSelect.value=String(prefill.classId);
+    if (prefill.date) dateInput.value=prefill.date;
+  }
   function updateReportPreview() {
     const course=classes.find(item=>String(item.id)===subjectSelect.value);
     if(!course) {
