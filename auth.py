@@ -2,7 +2,7 @@ from functools import wraps
 import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
-from models import db, User, AuditLog, LegalConsent
+from models import apply_name_split, db, User, AuditLog, LegalConsent
 
 auth_bp = Blueprint("auth", __name__)
 LEGAL_POLICY_VERSION = "1.1"
