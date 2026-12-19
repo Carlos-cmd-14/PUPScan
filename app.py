@@ -110,30 +110,96 @@ def backfill_user_names():
 DEAD_TABLES = ("qr_token", "pulse_session", "pulse_event")
 
 
+def dead_table_drop_order(inspector, tables=DEAD_TABLES):
+    """Children before parents, read from the foreign keys the database has.
+
+    A guessed order is what broke startup once: pulse_event points at
+    pulse_session, so dropping the parent first is refused. The order comes from
+    the actual constraints instead of from a list somebody typed.
+    """
+    present = [table for table in tables if inspector.has_table(table)]
+    references = {}
+    for table in present:
+        try:
+            keys = inspector.get_foreign_keys(table)
+        except Exception:
+            keys = []
+        references[table] = {
+            key.get("referred_table") for key in keys
+            if key.get("referred_table") in present and key.get("referred_table") != table
+        }
+    # A table can go once nothing that is still standing points at it.
+    dependents = {
+        table: {
+            other for other in present
+            if other != table and table in references[other]
+        }
+        for table in present
+    }
+    order = []
+    remaining = list(present)
+    while remaining:
+        ready = [table for table in remaining if not (dependents[table] & set(remaining))]
+        if not ready:
+            # A cycle among the dead tables themselves: fall back to the
+            # declared order for the rest rather than looping forever.
+            ready = [table for table in remaining if table in tables]
+        for table in ready:
+            order.append(table)
+            remaining.remove(table)
+    return order
+
+
+def _drop_table(table):
+    with db.engine.begin() as connection:
+        connection.execute(text(f"DROP TABLE {table}"))
+
+
 def drop_dead_tables():
     """Drop tables nothing writes to any more, and report what they held.
 
-    The rotating code is derived, and the socket light-sync display was removed,
+    The rotating code is derived and the socket light-sync display was removed,
     so these three have no writer left. Their row counts are reported before the
     drop, so emptiness is a fact rather than an assumption.
+
+    Housekeeping must never stop the service from starting: every step is
+    guarded, a table that will not drop is logged and left alone, and the run
+    still reports what it managed to do.
     """
-    report = {}
-    inspector = inspect(db.engine)
-    for table in DEAD_TABLES:
-        if not inspector.has_table(table):
-            report[table] = None
-            continue
-        with db.engine.connect() as connection:
-            report[table] = connection.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar()
-        with db.engine.begin() as connection:
-            connection.execute(text(f"DROP TABLE {table}"))
+    report = {table: None for table in DEAD_TABLES}
+    failures = []
+    try:
+        inspector = inspect(db.engine)
+        order = dead_table_drop_order(inspector, DEAD_TABLES)
+        for table in order:
+            try:
+                with db.engine.connect() as connection:
+                    report[table] = connection.execute(
+                        text(f"SELECT COUNT(*) FROM {table}")
+                    ).scalar()
+            except Exception as exc:  # counting is best effort
+                app.logger.warning("Could not count dead table %s: %s", table, exc)
+            try:
+                _drop_table(table)
+            except Exception as exc:
+                failures.append(f"{table} ({exc.__class__.__name__})")
+                app.logger.error(
+                    "Dead table %s could not be dropped and was left in place: %s",
+                    table, exc,
+                )
+    except Exception as exc:  # inspection itself must not stop startup
+        app.logger.error("Dead table housekeeping could not run: %s", exc)
     dropped = {table: count for table, count in report.items() if count is not None}
-    if dropped:
-        record_audit(
-            None, "dead_tables_dropped",
-            ", ".join(f"{table}={count}" for table, count in dropped.items()),
-        )
-        db.session.commit()
+    if dropped or failures:
+        details = ", ".join(f"{table}={count}" for table, count in dropped.items())
+        if failures:
+            details = f"{details}; failed: {', '.join(failures)}".lstrip("; ")
+        try:
+            record_audit(None, "dead_tables_dropped", details)
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            app.logger.error("Could not record the dead table audit entry: %s", exc)
     return report
 
 
