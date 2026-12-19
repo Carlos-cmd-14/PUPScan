@@ -1249,6 +1249,17 @@ def create_app():
             users = [u for u in users if search in u.name.lower() or search in (u.username or "").lower()
                      or search in (u.student_id or "").lower()]
         user_ids = [u.id for u in users]
+        classes_by_user = {}
+        if user_ids:
+            for enrollment, course in (
+                db.session.query(Enrollment, Class)
+                .join(Class, Class.id == Enrollment.class_id)
+                .filter(Enrollment.user_id.in_(user_ids), Enrollment.active.is_(True))
+                .all()
+            ):
+                classes_by_user.setdefault(enrollment.user_id, []).append(
+                    f"{course.name} {course.code} {course.section}"
+                )
         profiles = {
             profile.user_id: profile
             for profile in UserProfile.query.filter(
@@ -1258,6 +1269,7 @@ def create_app():
         return jsonify([{"id": u.id, "name": u.name, "username": u.username, "email": u.email,
                          "role": u.role, "student_id": u.student_id, "active": u.active,
                          "surname": u.surname, "given_name": u.given_name,
+                         "classes": classes_by_user.get(u.id, []),
                          "cor_uploaded": bool(
                              u.role == "Student"
                              and profiles.get(u.id)
