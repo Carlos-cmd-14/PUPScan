@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PUPScan Master List</title>
+  <link rel="icon" type="image/png" href="/static/favicon.png">
+  <style>
+    /* A document, not a screen: fixed light palette, A4 portrait, no app chrome. */
+    @page { size: A4 portrait; margin: 18mm 16mm; }
+    :root{
+      --ink:#1B1C1F; --muted:#6B6F76; --line:#E3DDE0; --burgundy:#8C1D40;
+      --tint:#FBF6F7; --text-11:11px; --text-12:12px; --text-13:13px;
+      --text-20:20px; --space-4:4px; --space-8:8px; --space-12:12px;
+      --space-16:16px; --space-24:24px;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;padding:var(--space-24);background:#fff;color:var(--ink);
+         font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+         font-size:var(--text-12);line-height:1.45}
+    .sheet{max-width:190mm;margin:0 auto}
+    header.doc-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-16);
+         padding-bottom:var(--space-12);border-bottom:3px solid var(--burgundy)}
+    .doc-brand{display:flex;align-items:center;gap:var(--space-8)}
+    .doc-brand img{width:28px;height:28px;border-radius:6px}
+    .doc-brand strong{display:block;font-size:var(--text-13);letter-spacing:.01em}
+    .doc-brand small{display:block;color:var(--muted);font-size:var(--text-11)}
+    h1{font-size:var(--text-20);margin:var(--space-16) 0 var(--space-4)}
+    .doc-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4) var(--space-24);
+         margin:0 0 var(--space-16);color:var(--muted);font-size:var(--text-11)}
+    .doc-meta strong{color:var(--ink);font-weight:700}
+    table{width:100%;border-collapse:collapse;font-size:var(--text-11)}
+    thead{display:table-header-group}
+    th{text-align:left;background:var(--tint);color:var(--ink);font-weight:700;
+       padding:6px 8px;border-bottom:1px solid var(--line)}
+    td{padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+    tr{break-inside:avoid;page-break-inside:avoid}
+    td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+    tr.totals td{font-weight:700;border-top:2px solid var(--burgundy);border-bottom:0}
+    .signoff{display:flex;gap:var(--space-24);margin-top:var(--space-24);font-size:var(--text-11);color:var(--muted)}
+    .signoff div{flex:1 1 0;border-top:1px solid var(--ink);padding-top:var(--space-4)}
+    .print-bar{display:flex;justify-content:flex-end;gap:var(--space-8);margin-bottom:var(--space-16)}
+    .print-bar button,.print-bar a{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid var(--line);
+         background:#fff;color:var(--ink);text-decoration:none;cursor:pointer}
+    .print-bar button{background:var(--burgundy);border-color:var(--burgundy);color:#fff;font-weight:700}
+    @media print{
+      body{padding:0}
+      .print-bar{display:none}
+      .sheet{max-width:none}
+    }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="print-bar">
+      <a href="/">Back to PUPScan</a>
+      <button type="button" onclick="window.print()">Print</button>
+    </div>
+    <header class="doc-head">
+      <div class="doc-brand">
+        <img src="/static/favicon.png" alt="">
+        <div><strong>PUPScan</strong><small>Polytechnic University of the Philippines · Quezon City Campus</small></div>
+      </div>
+      <div style="text-align:right;font-size:var(--text-11);color:var(--muted)">
+        <strong style="display:block;color:var(--ink);font-size:var(--text-12)">Master List — Attendance Record</strong>
+        Generated {{ generated.strftime("%d %B %Y, %H:%M") }}
+      </div>
+    </header>
+
+    <h1>{{ subject.name }}</h1>
+    <div class="doc-meta">
+      <div>Subject and section: <strong>{{ subject.code }} · {{ subject.name }} · {{ subject.section }}</strong></div>
+      <div>Year level: <strong>{{ subject.year_level or "Not set" }}</strong></div>
+      <div>Date range: <strong>{{ range_label }}</strong></div>
+      <div>Status filter: <strong>{{ status or "All statuses" }}</strong></div>
+      <div>Instructor: <strong>{{ instructor.name if instructor else "Not assigned" }}</strong></div>
+      <div>Students: <strong>{{ rows|length }}</strong></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Student No.</th><th>Surname</th><th>Given Name</th>
+          <th class="num">Present</th><th class="num">Late</th><th class="num">Absent</th>
+          <th class="num">Pending Review</th><th class="num">Attendance %</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% if not rows %}
+        <tr><td colspan="8" style="color:var(--muted)">No students are enrolled in this subject, so there is nothing to list.</td></tr>
+        {% endif %}
+        {% for row in rows %}
+        <tr>
+          <td>{{ row.student_id or "—" }}</td>
+          <td>{{ row.surname }}</td>
+          <td>{{ row.given_name }}</td>
+          <td class="num">{{ row.present }}</td>
+          <td class="num">{{ row.late }}</td>
+          <td class="num">{{ row.absent }}</td>
+          <td class="num">{{ row.pending }}</td>
+          <td class="num">{{ "—" if row.percentage is none else (row.percentage|string) + "%" }}</td>
+        </tr>
+        {% endfor %}
+        {% if rows %}
+        <tr class="totals">
+          <td colspan="3">Totals across {{ rows|length }} students</td>
+          <td class="num">{{ totals.present }}</td>
+          <td class="num">{{ totals.late }}</td>
+          <td class="num">{{ totals.absent }}</td>
+          <td class="num">{{ totals.pending }}</td>
+          <td class="num">—</td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+
+    <p style="margin:var(--space-12) 0 0;color:var(--muted);font-size:var(--text-11)">
+      Attendance % counts recorded Present, Late and Absent only; pending reviews are excluded. A dash means nothing was recorded for that student in this range.
+    </p>
+
+    <div class="signoff">
+      <div>Prepared by</div>
+      <div>Date</div>
+    </div>
+  </div>
+</body>
+</html>
