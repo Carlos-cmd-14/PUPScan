@@ -301,12 +301,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 /* ===== Student: a phone in daylight, flat and loud ============== */
 .student-surface{position:relative;align-items:flex-start;justify-content:center;min-height:100vh;padding:64px 16px 32px;background:var(--bg)}
-.student-theme-host{position:absolute;top:14px;right:14px}
-/* Every screen drawn without the app shell carries the same switch in the same
-   corner, so the choice is available before anyone signs in. */
-.page-theme-host{position:absolute;top:16px;right:16px;z-index:5}
-.page-theme-host .theme-toggle{margin:0;border:0;background:transparent;padding:0}
-.student-theme-host .theme-toggle{margin-right:0;border:0;background:transparent;padding:0}
 .student-surface .login-card{width:min(460px,100%);background:var(--card);border:1px solid var(--line);border-radius:var(--radius-14);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;padding:24px 20px}
 .student-surface .login-card h1{font-size:var(--text-28);line-height:1.15;letter-spacing:-.01em}
 .student-surface .login-card>p{font-size:var(--text-15);line-height:1.45;color:var(--ink)}
@@ -337,12 +331,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* Fixes found by looking at the renders */
 .scan-status:empty{display:none}
 [data-theme="dark"] .scan-status{background:rgba(224,58,78,.12);border-left-color:var(--burgundy);color:var(--ink)}
-.student-theme-host{position:fixed;top:12px;right:12px;left:auto;width:auto;display:flex;justify-content:flex-end;z-index:6}
-.student-theme-host .theme-toggle{margin:0;padding:0 8px}
-.student-theme-host .theme-toggle-label{display:none}
 [data-theme="dark"] .student-surface{background:radial-gradient(760px 420px at 50% -12%,#2E1119 0%,#1A0E12 55%,#150B0E 100%)}
-.student-theme-host{left:0;right:0;top:10px;padding:0 12px;box-sizing:border-box;display:flex;justify-content:flex-end;pointer-events:none}
-.student-theme-host .theme-toggle{pointer-events:auto}
 /* Hero belongs to the glass system in dark, not a solid slab */
 [data-theme="dark"] .app-shell .dashboard-hero{background:linear-gradient(120deg,rgba(224,58,78,.22),rgba(224,58,78,.10) 60%,rgba(255,255,255,.04));border:1px solid rgba(224,58,78,.34);box-shadow:0 14px 34px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.08);backdrop-filter:blur(16px) saturate(120%);-webkit-backdrop-filter:blur(16px) saturate(120%)}
 [data-theme="dark"] .app-shell .dashboard-hero p{color:#E9C9CF}
