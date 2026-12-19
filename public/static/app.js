@@ -1711,7 +1711,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
     const cardMarkup = course => {
       const requestCount = Number(course.pending_requests) || 0;
       const reviewButton = !isStudent && requestCount
-        ? `<button class="secondary" data-enrollment-requests="${course.id}">Review ${requestCount} request${requestCount === 1 ? "" : "s"}</button>`
+        ? `<button class="subject-review" data-enrollment-requests="${course.id}" aria-label="Review ${requestCount} enrollment request${requestCount === 1 ? "" : "s"}">Review ${requestCount}</button>`
         : "";
       const requestStatus = course.enrollment_status || "none";
       const action = isStudent
