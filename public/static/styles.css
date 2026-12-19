@@ -438,7 +438,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .user-menu{position:relative}
 .user-menu .avatar-button{border:0;padding:0;font:inherit;background:var(--burgundy-soft);color:var(--burgundy);cursor:pointer}
 .avatar-button:focus-visible{outline:3px solid var(--accent-ring);outline-offset:2px}
-@media(min-width:681px){.avatar-button{pointer-events:none;cursor:default}}
 .avatar-menu{position:absolute;top:calc(100% + 16px);right:0;z-index:60;width:min(240px,calc(100vw - 24px));padding:6px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);box-shadow:0 18px 40px rgba(20,10,14,.18)}
 [data-theme="dark"] .avatar-menu{background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:0 20px 44px rgba(0,0,0,.55)}
 .avatar-menu[hidden]{display:none}
@@ -450,4 +449,56 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .user-menu .avatar-menu-quiet{color:var(--muted)}
 .user-menu .avatar-menu-quiet:hover,.user-menu .avatar-menu-quiet:focus-visible{background:var(--burgundy-soft);color:var(--burgundy)}
 .avatar-menu-divider{height:1px;margin:4px 6px;background:var(--row-line)}
-@media(max-width:680px){#logoutButton{display:none}}
+
+/* Class register: status marker in its own column so the gaps read as one
+   vertical line, pale pills for the settled statuses, and the same table
+   becomes a stack of cards on a phone rather than a second component. */
+.register-panel{grid-column:1/-1;min-width:0}
+.register-panel .panel-head{align-items:baseline;gap:10px}
+.register-note{margin:0 0 10px}
+.register-summary{font-size:12px;color:var(--muted);margin-bottom:8px}
+.register-table{width:100%;max-width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+.register-table th{padding:0 12px 8px;border-bottom:1px solid var(--row-line);background:transparent;color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;text-align:left}
+.register-table td{padding:11px 12px;border-bottom:1px solid var(--row-line);vertical-align:middle;font-size:13px}
+.register-table tbody tr:last-child td{border-bottom:0}
+.register-table .register-mark-col{width:24px;padding-left:2px;padding-right:0}
+.register-th-hint{display:inline-block;width:8px;overflow:hidden;color:transparent}
+.register-gap{display:inline-block;width:8px;height:8px;border-radius:50%;border:1.5px solid #cdb6bd;background:transparent}
+.register-name{display:block;font-weight:600;color:var(--ink)}
+.register-sub{display:block;margin-top:2px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.register-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;line-height:1.35;white-space:nowrap}
+.register-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.7}
+.register-pill-present{background:#e8f2ea;color:#1d6b3f}
+.register-pill-late{background:#fdf1d8;color:#8a5a06}
+.register-pill-absent{background:#f8e9ed;color:#8c2438}
+.register-pill-pending{background:#f1eef0;color:#5f4a51}
+.register-pill-none{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--line)}
+.register-pill-none::before{opacity:.35}
+.register-time-col{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+[data-theme="dark"] .register-table th{background:transparent;border-bottom-color:var(--row-line)}
+[data-theme="dark"] .register-table td{border-bottom-color:var(--row-line)}
+[data-theme="dark"] .register-gap{border-color:#6b5560}
+[data-theme="dark"] .register-pill-present{background:rgba(35,120,75,.22);color:#7FE0A8}
+[data-theme="dark"] .register-pill-late{background:rgba(154,104,11,.24);color:#FFD98A}
+[data-theme="dark"] .register-pill-absent{background:rgba(224,58,78,.18);color:#FF9DA9}
+[data-theme="dark"] .register-pill-pending{background:rgba(255,255,255,.08);color:var(--muted)}
+[data-theme="dark"] .register-pill-none{background:transparent;color:var(--muted);box-shadow:inset 0 0 0 1px var(--line)}
+.register-empty{padding:14px 2px}
+@media(max-width:640px){
+  .register-table,.register-table tbody,.register-table tr,.register-table td{display:block;width:auto;max-width:100%}
+  .register-table thead{display:none}
+  .register-table tr{position:relative;padding:12px 12px 12px 30px;border-bottom:1px solid var(--row-line)}
+  .register-table tr:last-child{border-bottom:0}
+  .register-table td{padding:0;border:0}
+  .register-table .register-mark-col{position:absolute;left:8px;top:15px;width:auto;padding:0}
+  .register-status-col{margin-top:7px}
+  .register-time-col{margin-top:5px;font-size:11px}
+}
+
+/* Dark header controls: the bell and the avatar are one pair of chips, so both
+   get the same tint and the same rose ring, and the avatar's initials get a
+   light rose that clears AA against its own disc. */
+[data-theme="dark"] .user-menu .avatar-button{background:rgba(224,58,78,.22);color:#FFC2CC;box-shadow:inset 0 0 0 1px rgba(224,58,78,.8)}
+[data-theme="dark"] .notif-button{background:rgba(224,58,78,.22);border-color:transparent;box-shadow:inset 0 0 0 1px rgba(224,58,78,.8);color:var(--ink)}
+[data-theme="dark"] .notif-button-unread{color:#FFC2CC}
+[data-theme="dark"] .notif-button:hover{background:rgba(224,58,78,.32);color:#FFC2CC}
