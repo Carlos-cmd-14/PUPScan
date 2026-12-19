@@ -14,7 +14,17 @@
 <body>
   <main class="legal-page">
     <article class="legal-content">
-      <a class="legal-back" href="/">Back to PUPScan</a>
+            <button class="legal-back" type="button" id="legalBack"><span class="legal-back-arrow" aria-hidden="true">&larr;</span>Back</button>
+      <script>
+        (function () {
+          var button = document.getElementById("legalBack");
+          var cameFromThisSite = document.referrer && document.referrer.indexOf(location.origin) === 0;
+          button.addEventListener("click", function () {
+            if (cameFromThisSite && history.length > 1) history.back();
+            else location.assign("/");
+          });
+        })();
+      </script>
       <h1>Terms and Conditions</h1>
       <p class="legal-version">Version 1.1 · Effective December 15, 2026</p>
 
