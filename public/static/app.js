@@ -252,18 +252,26 @@ function toggleTheme() {
   applyTheme(next);
 }
 function themeToggleMarkup() {
-  return '<button type="button" class="theme-toggle" data-theme-toggle role="switch" aria-checked="false" aria-label="Dark mode"><span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-knob"></span></span><span class="theme-toggle-label">Light</span></button>';
+  // Rendered in the state the page is already in, so a switch drawn after the
+  // reader has chosen dark never shows the light position.
+  const on = document.documentElement.dataset.theme === "dark";
+  return `<button type="button" class="theme-toggle" data-theme-toggle role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Dark mode" data-state="${on ? "on" : "off"}"><span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-knob"></span></span><span class="theme-toggle-label">${on ? "Dark" : "Light"}</span></button>`;
 }
 function bindThemeToggles() {
-  document.querySelectorAll("[data-theme-toggle]").forEach(button => {
-    button.onclick = toggleTheme;
-  });
   applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 }
+// One listener for every switch on every screen, including the ones drawn after
+// this script ran, so a newly rendered page never needs its own binding.
+document.addEventListener("click", event => {
+  const button = event.target.closest ? event.target.closest("[data-theme-toggle]") : null;
+  if (!button) return;
+  event.preventDefault();
+  toggleTheme();
+});
 
 function renderCheckIn(token) {
   app.innerHTML = `<main class="login-page student-surface">
-    <div class="student-theme-host">${themeToggleMarkup()}</div>
+    <div class="student-theme-host page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Check in to this class</h1>
@@ -393,6 +401,7 @@ function renderLogin() {
     try { history.replaceState(null, "", "/"); } catch (error) { /* ignore */ }
   }
   app.innerHTML = `<main class="login-page">
+    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Welcome back</h1><p>Sign in to the attendance system</p>
@@ -429,6 +438,7 @@ function renderLogin() {
 
 function renderPolicyAgreement() {
   app.innerHTML = `<main class="login-page">
+    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Review our policies</h1>
@@ -499,6 +509,7 @@ function renderSignup() {
     try { history.replaceState(null, "", SIGNUP_URL); } catch (error) { /* ignore */ }
   }
   app.innerHTML = `<main class="login-page">
+    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Create your account</h1><p>Sign up as a student or instructor</p>
