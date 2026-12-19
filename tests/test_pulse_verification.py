@@ -9,7 +9,7 @@ os.environ["DATABASE_URL"] = "sqlite://"
 from app import app, db, utcnow
 from models import (
     AttendanceRecord, AttendanceSession, Class, Enrollment, PulseChallenge,
-    PulseVerification, QRToken, User,
+    PulseVerification, User,
 )
 
 pupscan_app = importlib.import_module("app")
@@ -38,7 +38,7 @@ class PulseTestBase(unittest.TestCase):
         app.config.update(
             TESTING=True, WTF_CSRF_ENABLED=False, PUBLIC_BASE_URL="",
             PULSE_CHALLENGE_TTL_SECONDS=180, PULSE_FLASH_MS=350,
-            PULSE_TOLERANCE_MS=90, PULSE_MIN_INTERVALS=3,
+            PULSE_TOLERANCE_MS=180, PULSE_MIN_INTERVALS=3, PULSE_MAX_ATTEMPTS=5,
         )
         with app.app_context():
             db.drop_all()
@@ -92,10 +92,10 @@ class ChallengeTests(PulseTestBase):
     def test_challenge_has_a_pattern_and_an_expiry(self):
         session_id, _ = self.start_session()
         challenge = self.issue_challenge(session_id)
-        self.assertEqual(len(challenge["pattern"]), 4)
-        self.assertTrue(all(500 <= gap <= 2500 for gap in challenge["pattern"]))
+        self.assertEqual(len(challenge["pattern"]), 3)
+        self.assertTrue(all(500 <= gap <= 4000 for gap in challenge["pattern"]))
         self.assertEqual(challenge["flash_ms"], 350)
-        self.assertEqual(challenge["tolerance_ms"], 90)
+        self.assertEqual(challenge["tolerance_ms"], 180)
         self.assertIn("expires_at", challenge)
 
     def test_each_challenge_gets_a_fresh_pattern(self):
@@ -172,7 +172,7 @@ class PulseReportTests(PulseTestBase):
         session_id, token = self.start_session()
         challenge = self.issue_challenge(session_id)
         self.check_in(token)
-        noisy = [gap + 70 for gap in challenge["pattern"]]
+        noisy = [gap + 120 for gap in challenge["pattern"]]
         response = self.student_client().post("/api/attendance/pulse", json={
             "token": token, "intervals": noisy,
         })
@@ -182,7 +182,7 @@ class PulseReportTests(PulseTestBase):
         session_id, token = self.start_session()
         challenge = self.issue_challenge(session_id)
         self.check_in(token)
-        wrong = [gap + 400 for gap in challenge["pattern"]]
+        wrong = [gap + 700 for gap in challenge["pattern"]]
         response = self.student_client().post("/api/attendance/pulse", json={
             "token": token, "intervals": wrong,
         })
@@ -223,6 +223,21 @@ class PulseReportTests(PulseTestBase):
         })
         self.assertEqual(response.json["result"], "verified")
         self.assertEqual(response.json["status"], "Pending review")
+
+    def test_repeated_failed_attempts_are_capped(self):
+        session_id, token = self.start_session()
+        challenge = self.issue_challenge(session_id)
+        self.check_in(token)
+        client = self.student_client()
+        wrong = [gap + 900 for gap in challenge["pattern"]]
+        codes = []
+        for _ in range(app.config["PULSE_MAX_ATTEMPTS"] + 1):
+            response = client.post("/api/attendance/pulse", json={
+                "token": token, "intervals": wrong,
+            })
+            codes.append(response.status_code)
+        self.assertEqual(codes[-1], 429)
+        self.assertTrue(all(code == 200 for code in codes[:-1]), codes)
 
     def test_report_before_check_in_is_refused(self):
         session_id, token = self.start_session()
