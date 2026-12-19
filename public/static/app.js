@@ -129,6 +129,7 @@ function resultCardOutside(event) {
 }
 function showResultCard(options) {
   const opts = options || {};
+  dismissLocationAsk();
   const tone = opts.tone === "warning" || opts.tone === "neutral" ? opts.tone : "success";
   const timeout = Number.isFinite(opts.timeout) ? opts.timeout : 6500;
   resultCardDismiss();
@@ -1710,6 +1711,83 @@ let attendanceLocationAsked = false;
 
 // The scanner asks once, when the camera starts. The check-in reuses that
 // answer instead of prompting a second time.
+let locationAskHost = null;
+
+function dismissLocationAsk() {
+  if (locationAskHost) {
+    locationAskHost.remove();
+    locationAskHost = null;
+  }
+}
+
+function locationPermissionState() {
+  if (!navigator.permissions || !navigator.permissions.query) {
+    return Promise.resolve("unknown");
+  }
+  return navigator.permissions
+    .query({ name: "geolocation" })
+    .then(result => result.state)
+    .catch(() => "unknown");
+}
+
+// A designed ask that explains itself before the browser's own dialog, which
+// no site can style. Resolves "allow" when the student agrees to the browser
+// prompt, or "skip" when they would rather carry on without location.
+function askForLocation(reasonText) {
+  return new Promise(async resolve => {
+    resultCardDismiss();
+    dismissLocationAsk();
+    const permission = await locationPermissionState();
+    const host = document.createElement("div");
+    host.className = "location-ask-host";
+    host.id = "locationAskHost";
+    const denied = permission === "denied";
+    host.innerHTML = `<section class="location-ask${denied ? " location-ask--denied" : ""}" role="dialog" aria-modal="false" aria-labelledby="locationAskTitle" aria-describedby="locationAskText">
+      <div class="location-ask-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
+      </div>
+      <h2 id="locationAskTitle">${denied ? "Location is blocked" : "Turn on location"}</h2>
+      <p class="location-ask-text" id="locationAskText">${denied
+        ? "Your browser is blocking location for PUPScan, so the prompt will not appear again. Open the padlock or site settings in the address bar, allow location, then try again."
+        : esc(reasonText)}</p>
+      <p class="location-ask-privacy">PUPScan saves distance and accuracy, not your raw coordinates.</p>
+      <button class="location-ask-primary" type="button">${denied ? "Try again" : "Allow location"}</button>
+      <button class="location-ask-secondary" type="button">Not now</button>
+    </section>`;
+    document.body.appendChild(host);
+    locationAskHost = host;
+    const primary = host.querySelector(".location-ask-primary");
+    const secondary = host.querySelector(".location-ask-secondary");
+    const close = answer => {
+      dismissLocationAsk();
+      document.removeEventListener("keydown", onKey, true);
+      resolve(answer);
+    };
+    const onKey = event => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close("skip");
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    secondary.onclick = () => close("skip");
+    primary.onclick = async () => {
+      if (!denied) {
+        close("allow");
+        return;
+      }
+      const now = await locationPermissionState();
+      if (now === "denied") {
+        const text = host.querySelector("#locationAskText");
+        if (text) text.textContent = "Still blocked. PUPScan cannot ask again until location is allowed for this site in your browser settings.";
+        return;
+      }
+      close("allow");
+    };
+    try { host.querySelector(".location-ask").focus({ preventScroll: true }); } catch (error) { /* ignore */ }
+  });
+}
+
 function getAttendanceLocation() {
   if (attendanceLocationCache) return Promise.resolve(attendanceLocationCache);
   return readAttendanceLocation().then(result => {
@@ -1962,15 +2040,21 @@ function renderScanner(main) {
 
     if (!attendanceLocationAsked) {
       attendanceLocationAsked = true;
-      message.textContent="Turn on location so your instructor can confirm you were in class. PUPScan saves distance and accuracy, not your raw coordinates.";
-      await new Promise(resolve => setTimeout(resolve, 600));
-      const locationAnswer = await getAttendanceLocation();
-      if (locationAnswer.error) {
-        message.textContent="Location is off, so your instructor will review this check-in. You can still scan.";
-        await new Promise(resolve => setTimeout(resolve, 1100));
+      const choice = await askForLocation("So your instructor can confirm you were in class.");
+      if (choice === "allow") {
+        message.textContent = "Checking location… respond to the browser prompt.";
+        const locationAnswer = await getAttendanceLocation();
+        if (locationAnswer.error) {
+          message.textContent = "Location is off, so your instructor will review this check-in. You can still scan.";
+          await new Promise(resolve => setTimeout(resolve, 1100));
+        } else {
+          message.textContent = "Location ready.";
+          await new Promise(resolve => setTimeout(resolve, 400));
+        }
       } else {
-        message.textContent="Location ready.";
-        await new Promise(resolve => setTimeout(resolve, 400));
+        attendanceLocationCache = { position: null, error: "Location was skipped." };
+        message.textContent = "Location is off, so your instructor will review this check-in. You can still scan.";
+        await new Promise(resolve => setTimeout(resolve, 700));
       }
     }
     message.textContent="Checking camera access… respond to any browser permission prompt.";
