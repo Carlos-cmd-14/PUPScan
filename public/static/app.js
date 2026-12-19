@@ -187,6 +187,15 @@ function renderCheckIn(token) {
       return;
     }
     if (info.state === "already_recorded") {
+      if (info.pulse && info.pulse.enabled && info.pulse.result !== "verified") {
+        status.textContent = "Your check-in is saved. Confirm with your camera to finish.";
+        renderPulseCapture(token, action, status, { flashMs: info.pulse.flash_ms || 350 });
+        return;
+      }
+      if (info.pulse && info.pulse.result === "verified") {
+        status.textContent = "You are already checked in for this session. Your camera confirmed you were in the room.";
+        return;
+      }
       status.textContent = `You are already checked in for this session. Recorded status: ${info.record_status}.`;
       return;
     }
@@ -204,6 +213,11 @@ function renderCheckIn(token) {
         body: JSON.stringify({ token, location: position }),
       });
       button.remove();
+      if (result.pulse_required) {
+        status.textContent = "Check-in saved. One more step: confirm with your camera.";
+        renderPulseCapture(token, action, status, { flashMs: 350 });
+        return;
+      }
       status.textContent = result.status === "Pending review"
         ? `Attendance submitted for instructor review (location ${result.location_result}).`
         : `Attendance recorded: ${result.status}.`;
@@ -683,7 +697,7 @@ function attendanceStatusChip(status) {
 function liveRecordsMarkup(records, selectedIds = new Set()) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
-  return `<div class="table-wrap"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
+  return `<div class="table-wrap"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
     ${records.map(r => {
       const location = r.location;
       const distance = location && location.distance_meters != null
@@ -694,7 +708,9 @@ function liveRecordsMarkup(records, selectedIds = new Set()) {
       const actions = r.status === "Pending review"
         ? `<div class="session-actions"><button class="primary" data-review="allow" data-record="${r.id}">Allow</button><button class="danger" data-review="deny" data-record="${r.id}">Deny</button></div>`
         : location && location.decision ? esc(location.decision === "allow" ? "Allowed" : "Denied") : "Not reviewed";
-      return `<tr><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+      const pulseLabels = { verified: "Confirmed", unverified: "Not confirmed", invalid: "Invalid", awaiting: "Waiting" };
+      const pulse = r.pulse ? (pulseLabels[r.pulse.result] || r.pulse.result) : "Not used";
+      return `<tr><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(pulse)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
     }).join("")}</tbody></table></div>`;
 }
 
@@ -1039,6 +1055,7 @@ async function renderSessions(main, liveOnly=false) {
     ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
       <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
       <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label></div>
+      <label class="legal-agreement"><input name="pulse_enabled" id="sessionPulse" type="checkbox"><span>Ask students to confirm with their camera (pulse confirmation)</span></label>
       <div class="form-actions"><button type="button" id="cancelSession" class="secondary">Cancel</button><button class="primary">Create draft</button></div></form></dialog>`:""}`;
   const dialog=document.querySelector("#sessionDialog");
   if(dialog){
@@ -1047,7 +1064,7 @@ async function renderSessions(main, liveOnly=false) {
     document.querySelector("#createSession").onclick=()=>dialog.showModal();
     document.querySelector("#cancelSession").onclick=()=>dialog.close();
     document.querySelector("#sessionForm").onsubmit=async event=>{
-      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);
+      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);d.pulse_enabled=d.pulse_enabled==="on";
       try{await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Draft session created", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}
     };
   }
@@ -1075,9 +1092,10 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     <section class="panel"><h2>Record attendance manually</h2><p class="muted">Use this when a student cannot scan the code.</p>
       <div class="form-grid"><label>Student<select id="manualStudent"><option value="">Loading students…</option></select></label></div>
       <div class="session-actions"><button id="manualRecord" class="primary" type="button" disabled>Record attendance</button></div></section>
-    <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only; this does not mark attendance. Avoid using if you are sensitive to flashing lights.</p>
-      <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="2" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="400" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
-      <div class="session-actions"><button id="startPulse" class="primary">Start synchronization</button><button id="stopPulse" class="secondary">Stop</button></div><p id="pulseStatus" class="muted">Disconnected</p></section>`;
+    <section class="panel pulse-panel"><h2>Pulse confirmation</h2>
+      ${s.pulse&&s.pulse.enabled?`<p class="muted">Students point their camera at this screen and press start. The rhythm below is issued for this session only; it proves the phone was in front of this screen. Avoid using if you are sensitive to flashing lights.</p>
+      <div class="session-actions"><button id="startPulseChallenge" class="primary" type="button">Flash the screen</button><button id="stopPulseChallenge" class="secondary" type="button">Stop</button></div>
+      <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Flash the screen when students are ready."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
   const qrExpiryNote=document.querySelector("#sessionQrExpiry");
   function showQrExpiry(expiresAt) {
     if(!qrExpiryNote)return;
@@ -1192,45 +1210,63 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     }
   };
   const pulseStatus=document.querySelector("#pulseStatus");
-  const startPulse=document.querySelector("#startPulse");
-  const stopPulse=document.querySelector("#stopPulse");
-  startPulse.disabled=true;
-  stopPulse.disabled=true;
-  pulseStatus.textContent="Loading synchronization controls...";
-  loadExternalScript("https://cdn.socket.io/4.7.5/socket.io.min.js","io").then(()=>{
-    if(!pulseStatus.isConnected)return;
-    const socket=window.io();
-    socket.on("connect",()=>{
-      pulseStatus.textContent="Connecting to student devices...";
-      socket.emit("join_pulse",{session_id:sessionId});
+  const startPulseButton=document.querySelector("#startPulseChallenge");
+  const stopPulseButton=document.querySelector("#stopPulseChallenge");
+  let pulseTimer=null;
+  function clearFlashOverlay() {
+    if(pulseTimer){clearTimeout(pulseTimer);pulseTimer=null;}
+    document.querySelector("#pulseOverlay")?.remove();
+  }
+  function flashScreen(pattern, flashMs) {
+    clearFlashOverlay();
+    const overlay=document.createElement("div");
+    overlay.id="pulseOverlay";
+    overlay.setAttribute("aria-hidden","true");
+    overlay.style.cssText="position:fixed;inset:0;z-index:9999;background:#ffffff;";
+    document.body.appendChild(overlay);
+    const steps=[];
+    pattern.forEach(gap=>{
+      steps.push({level:"#ffffff",ms:flashMs});
+      steps.push({level:"#000000",ms:Math.max(120,gap-flashMs)});
     });
-    socket.on("pulse_status",()=>{
-      pulseStatus.textContent="Connected to timing authority";
-      startPulse.disabled=false;
-      stopPulse.disabled=false;
-    });
-    socket.on("connect_error",()=>{
-      pulseStatus.textContent="Could not connect. Check HTTPS and your network.";
-      startPulse.disabled=true;
-      stopPulse.disabled=true;
-    });
-    socket.on("pulse_error",d=>{
-      pulseStatus.textContent=d.message;
-      startPulse.disabled=true;
-      stopPulse.disabled=true;
-    });
-    socket.on("disconnect",()=>{
-      pulseStatus.textContent="Disconnected";
-      startPulse.disabled=true;
-      stopPulse.disabled=true;
-    });
-    socket.on("pulse_started",()=>pulseStatus.textContent="Synchronization started");
-    socket.on("pulse_stopped",()=>pulseStatus.textContent="Synchronization stopped");
-    startPulse.onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"start",pattern:document.querySelector("#pulsePattern").value,frequency:Number(document.querySelector("#pulseFrequency").value),flash_duration:Number(document.querySelector("#pulseDuration").value),pulse_count:Number(document.querySelector("#pulseCount").value)});
-    stopPulse.onclick=()=>socket.emit("pulse_control",{session_id:sessionId,action:"stop"});
-  }).catch(error=>{
-    if(pulseStatus.isConnected)pulseStatus.textContent=`Synchronization controls unavailable: ${error.message}`;
-  });
+    let index=0;
+    const step=()=>{
+      if(index>=steps.length){
+        overlay.remove();
+        pulseTimer=null;
+        if(pulseStatus)pulseStatus.textContent="Rhythm finished. Flash again if a student missed it.";
+        return;
+      }
+      overlay.style.background=steps[index].level;
+      pulseTimer=setTimeout(()=>{index+=1;step();},steps[index].ms);
+    };
+    step();
+  }
+  if(startPulseButton){
+    startPulseButton.onclick=async()=>{
+      startPulseButton.disabled=true;
+      try {
+        const challenge=await api(`/api/sessions/${sessionId}/pulse/start`,{method:"POST",body:"{}"});
+        if(pulseStatus)pulseStatus.textContent=`Flashing now. This rhythm expires at ${new Date(challenge.expires_at).toLocaleTimeString()}.`;
+        flashScreen(challenge.pattern, challenge.flash_ms);
+      } catch(error) {
+        if(pulseStatus)pulseStatus.textContent=error.message;
+      } finally {
+        startPulseButton.disabled=false;
+      }
+    };
+  }
+  if(stopPulseButton){
+    stopPulseButton.onclick=async()=>{
+      clearFlashOverlay();
+      try {
+        await api(`/api/sessions/${sessionId}/pulse/stop`,{method:"POST",body:"{}"});
+        if(pulseStatus)pulseStatus.textContent="Rhythm stopped. Students can no longer confirm until you flash again.";
+      } catch(error) {
+        if(pulseStatus)pulseStatus.textContent=error.message;
+      }
+    };
+  }
   setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){setLiveRecords(item.records);}},3000);
 }
 
@@ -1268,6 +1304,82 @@ function getAttendanceLocation() {
     }),
     { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
   ));
+}
+
+const PULSE_CAPTURE_MS = 7000;
+
+function renderPulseCapture(token, action, status, options) {
+  const flashMs = (options && options.flash_ms) || (options && options.flashMs) || 350;
+  const retry = () => renderPulseCapture(token, action, status, options);
+  const report = async (intervals, confidence, reason) => {
+    try {
+      return await api("/api/attendance/pulse", {
+        method: "POST",
+        body: JSON.stringify({ token, intervals, confidence, reason }),
+      });
+    } catch (error) {
+      return { result: "unverified", reason: error.reason || "report-failed", message: error.message };
+    }
+  };
+  const finish = result => {
+    action.innerHTML = "";
+    if (result.result === "verified") {
+      status.textContent = "Confirmed. You were in the room, and your attendance is recorded.";
+      return;
+    }
+    status.textContent = "We could not confirm you were in the room from the camera, so your instructor will review this check-in. Your check-in is saved and nothing is lost.";
+    action.innerHTML = `<button id="retryPulse" class="secondary" type="button">Try the camera again</button>`;
+    document.querySelector("#retryPulse").onclick = retry;
+  };
+  action.innerHTML = `<button id="startPulseCamera" class="primary" type="button">Start camera</button>`;
+  document.querySelector("#startPulseCamera").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      finish(await report([], 0, "camera-unavailable"));
+      return;
+    }
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      });
+    } catch (error) {
+      const denied = error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError");
+      finish(await report([], 0, denied ? "camera-permission-denied" : "camera-unavailable"));
+      return;
+    }
+    status.textContent = "Watching the screen. Hold still for a few seconds.";
+    const video = document.createElement("video");
+    video.playsInline = true;
+    video.muted = true;
+    video.srcObject = stream;
+    const frames = [];
+    try {
+      await video.play();
+      await new Promise(resolve => {
+        const startedAt = performance.now();
+        const sample = (now, metadata) => {
+          const t = metadata && Number.isFinite(metadata.mediaTime)
+            ? metadata.mediaTime * 1000 : now - startedAt;
+          frames.push({ t, blocks: window.PulseDetector.sampleFrame(video) });
+          if (now - startedAt >= PULSE_CAPTURE_MS) resolve();
+          else video.requestVideoFrameCallback(sample);
+        };
+        if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(sample);
+        else setTimeout(resolve, PULSE_CAPTURE_MS);
+      });
+    } finally {
+      stream.getTracks().forEach(track => track.stop());
+    }
+    if (typeof window.PulseDetector === "undefined") {
+      finish(await report([], 0, "detector-unavailable"));
+      return;
+    }
+    const detection = window.PulseDetector.detectIntervals(frames, { expectedFlashMs: flashMs });
+    finish(await report(detection.intervals, detection.confidence, detection.reason));
+  };
 }
 
 function renderScanner(main) {
