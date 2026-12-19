@@ -280,6 +280,61 @@ class PulseReportTests(PulseTestBase):
         self.assertEqual(result["status"], "Present")
         self.assertFalse(result["pulse_required"])
 
+    def test_a_longer_report_burns_the_rhythm_without_verifying(self):
+        session_id, token = self.start_session()
+        challenge = self.issue_challenge(session_id)
+        self.check_in(token)
+        packed = []
+        for offset in (0, 200, 400):
+            packed.extend([gap + offset for gap in challenge["pattern"]])
+        response = self.student_client().post("/api/attendance/pulse", json={
+            "token": token, "intervals": packed,
+        })
+        self.assertEqual(response.json["result"], "unverified")
+        self.assertEqual(response.json["reason"], "wrong-interval-count")
+        with app.app_context():
+            self.assertFalse(PulseChallenge.query.filter_by(active=True).first())
+
+    def test_a_wrong_guess_consumes_the_rhythm(self):
+        session_id, token = self.start_session()
+        challenge = self.issue_challenge(session_id)
+        self.check_in(token)
+        wrong = [gap + 400 for gap in challenge["pattern"]]
+        first = self.student_client().post("/api/attendance/pulse", json={
+            "token": token, "intervals": wrong,
+        })
+        self.assertEqual(first.json["result"], "unverified")
+        second = self.student_client().post("/api/attendance/pulse", json={
+            "token": token, "intervals": challenge["pattern"],
+        })
+        self.assertEqual(second.json["result"], "unverified")
+        self.assertEqual(second.json["reason"], "no-active-challenge")
+
+    def test_an_empty_camera_report_does_not_consume_the_rhythm(self):
+        session_id, token = self.start_session()
+        challenge = self.issue_challenge(session_id)
+        self.check_in(token)
+        first = self.student_client().post("/api/attendance/pulse", json={
+            "token": token, "intervals": [], "reason": "camera-too-dark",
+        })
+        self.assertEqual(first.json["result"], "unverified")
+        with app.app_context():
+            self.assertTrue(PulseChallenge.query.filter_by(active=True).first())
+        second = self.student_client().post("/api/attendance/pulse", json={
+            "token": token, "intervals": challenge["pattern"],
+        })
+        self.assertEqual(second.json["result"], "verified")
+
+    def test_status_payload_carries_nothing_derived_from_the_rhythm(self):
+        session_id, token = self.start_session()
+        self.issue_challenge(session_id)
+        payload = self.student_client().get(f"/api/attendance/check-in?token={token}").json
+        dumped = json.dumps(payload)
+        self.assertNotIn("rhythm_ms", dumped)
+        self.assertNotIn("pattern", dumped)
+        self.assertNotIn("challenge_issued_at", dumped)
+        self.assertTrue(payload["pulse"]["challenge_active"])
+
     def test_instructor_payload_shows_the_pulse_result(self):
         session_id, token = self.start_session()
         challenge = self.issue_challenge(session_id)
@@ -292,22 +347,27 @@ class PulseReportTests(PulseTestBase):
 
 
 class PulseMatchUnitTests(unittest.TestCase):
-    def test_pattern_is_found_inside_a_longer_report(self):
-        match = pupscan_app.match_pulse_pattern(
-            [700, 900, 900, 1800, 900, 700], [900, 900, 1800, 900], 90,
-        )
-        self.assertIsNotNone(match)
-        self.assertEqual(match["offset"], 1)
+    def test_exact_rhythm_matches(self):
+        self.assertTrue(pupscan_app.pulse_intervals_match(
+            [900, 1800, 900], [900, 1800, 900], 90))
 
     def test_tolerance_boundary_is_inclusive(self):
-        self.assertIsNotNone(pupscan_app.match_pulse_pattern(
-            [1000, 1000, 1800, 1000], [900, 1000, 1800, 1000], 100))
-        self.assertIsNone(pupscan_app.match_pulse_pattern(
-            [1000, 1000, 1800, 1000], [900, 1000, 1800, 1000], 99))
+        self.assertTrue(pupscan_app.pulse_intervals_match(
+            [1000, 1000, 1800], [900, 1000, 1800], 100))
+        self.assertFalse(pupscan_app.pulse_intervals_match(
+            [1000, 1000, 1800], [900, 1000, 1800], 99))
+
+    def test_order_matters(self):
+        self.assertFalse(pupscan_app.pulse_intervals_match(
+            [1800, 900, 900], [900, 1800, 900], 90))
+
+    def test_a_longer_report_is_not_searched_for_a_pattern(self):
+        self.assertFalse(pupscan_app.pulse_intervals_match(
+            [700, 900, 1800, 900], [900, 1800, 900], 90))
 
     def test_missing_intervals_do_not_match(self):
-        self.assertIsNone(pupscan_app.match_pulse_pattern(
-            [900, 900], [900, 900, 1800, 900], 90))
+        self.assertFalse(pupscan_app.pulse_intervals_match(
+            [900, 900], [900, 1800, 900], 90))
 
 
 if __name__ == "__main__":
