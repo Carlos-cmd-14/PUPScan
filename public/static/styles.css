@@ -272,3 +272,13 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .app-shell .dashboard-hero p{font-size:var(--font-xs);line-height:1.5;color:#F6DCE5}
 .app-shell .dashboard-hero .hero-eyebrow{font-size:10px;letter-spacing:.12em}
 .app-shell .hero-actions .secondary{min-height:36px;padding:7px 12px;font-size:var(--font-xs)}
+
+/* Sidebar column runs the full page height; cards size to their content */
+.app-shell{background:linear-gradient(var(--card),var(--card)) left top/248px 100% no-repeat,var(--bg)}
+[data-theme="dark"] .app-shell{background:linear-gradient(#261419,#261419) left top/248px 100% no-repeat,radial-gradient(1200px 760px at 6% -14%,#3E1722 0%,#241016 38%,#160C10 100%)}
+[data-theme="dark"] .app-shell .sidebar{background:#261419;border-right:1px solid rgba(255,255,255,.09)}
+.app-shell .sidebar{background:var(--card)}
+.dashboard-grid,.monitor-grid{align-items:start}
+.app-shell .panel{align-self:start}
+@media(max-width:900px){.app-shell{background:linear-gradient(var(--card),var(--card)) left top/210px 100% no-repeat,var(--bg)}[data-theme="dark"] .app-shell{background:linear-gradient(#261419,#261419) left top/210px 100% no-repeat,radial-gradient(1200px 760px at 6% -14%,#3E1722 0%,#241016 38%,#160C10 100%)}}
+@media(max-width:680px){.app-shell{background:var(--bg)}[data-theme="dark"] .app-shell{background:radial-gradient(900px 600px at 50% -10%,#2E1119 0%,#160C10 100%)}}
