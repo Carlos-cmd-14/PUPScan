@@ -717,6 +717,41 @@ function highlightLiveRecord(recordId) {
   setTimeout(() => row.classList.remove("record-highlight"), 6000);
 }
 
+async function showSessionCloseSummary() {
+  if (!currentUser || currentUser.role !== "Instructor") return;
+  let closed;
+  try {
+    closed = await api("/api/sessions/summary", { method: "GET" });
+  } catch (error) {
+    return;
+  }
+  if (!Array.isArray(closed) || !closed.length) return;
+  const summary = closed[0];
+  showResultCard({
+    tone: "success",
+    title: "Session closed",
+    message: `${summary.title} · ${summary.class} · ${summary.section}`,
+    rows: [
+      { label: "Present", value: String(summary.present) },
+      { label: "Absent", value: String(summary.absent) },
+      { label: "Needs review", value: String(summary.review) },
+    ],
+    primary: "Done",
+    secondary: {
+      label: "Reopen session",
+      onClick: async () => {
+        try {
+          await api(`/api/sessions/${summary.session_id}/reopen`, { method: "POST", body: "{}" });
+          toast("Session reopened", "success");
+          navigate("Attendance Sessions");
+        } catch (error) {
+          toast(error.message);
+        }
+      },
+    },
+  });
+}
+
 function initials(name) {
   return name.split(/\s+/).map(x => x[0]).slice(0, 2).join("").toUpperCase();
 }
@@ -773,7 +808,10 @@ function navigate(name, options) {
   else if (name === "Notifications") renderNotifications(main);
   else main.innerHTML = `<section class="panel"><h2>${esc(name)}</h2><p class="muted">No recent activity.</p></section>`;
   document.querySelector(".sidebar")?.classList.remove("open");
-  if (currentUser && currentUser.role === "Instructor") loadNotifications(true);
+  if (currentUser && currentUser.role === "Instructor") {
+    loadNotifications(true);
+    showSessionCloseSummary();
+  }
   const menuButton=document.querySelector("#menuButton");
   if(menuButton){
     menuButton.textContent="☰";
@@ -1370,7 +1408,7 @@ async function renderSessions(main, liveOnly=false) {
   const visible = liveOnly ? sessions.filter(s=>s.status==="active") : sessions;
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Create session</button>':""}</div>
     ${visible.length ? visible.map(s=>`<article class="session-row"><div><strong>${esc(s.title)}</strong><small>${esc(s.class)} · ${esc(s.section)} · ${esc(s.session_date)} · ${esc(s.status)}</small></div>
-      ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<span class="chip">${esc(s.status)}</span>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
+      ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip">${esc(s.status)}</span><button class="secondary" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
     ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
       <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
       <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label></div>
@@ -1393,6 +1431,10 @@ async function renderSessions(main, liveOnly=false) {
     try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
   });
   document.querySelectorAll("[data-monitor]").forEach(b=>b.onclick=()=>renderLiveMonitor(main,Number(b.dataset.monitor)));
+  document.querySelectorAll("[data-reopen]").forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{await api(`/api/sessions/${b.dataset.reopen}/reopen`,{method:"POST",body:"{}"});toast("Session reopened","success");renderSessions(main,liveOnly);}catch(e){b.disabled=false;toast(e.message);}
+  });
   document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
@@ -1459,7 +1501,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   const selectedRecordIds = new Set();
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
     <div id="sessionQrContainer">${qrImage?`<img class="session-qr" id="sessionQrImage" src="${qrImage}" alt="Session QR code">`:`<p class="muted" id="sessionQrPlaceholder">${s.status==="active"?"Loading the live code…":"QR code is available only while the session is active."}</p>`}</div>
-    ${s.status==="active"?'<p id="sessionQrCountdown" class="session-qr-countdown" role="status"></p><p class="muted session-qr-note">The code changes every few seconds. Students scan it straight from this screen.</p>':""}
+    ${s.status==="active"?'<p id="sessionQrCountdown" class="session-qr-countdown" role="status"></p><p class="muted session-qr-note">The code changes every 20 seconds. Students scan it straight from this screen.</p>':""}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
     <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
       <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
