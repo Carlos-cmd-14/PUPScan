@@ -1398,7 +1398,28 @@ function registerStatusKind(status) {
   return REGISTER_KINDS[status] || "pending";
 }
 
-function classRegisterMarkup(roster, records) {
+// Fifty rows a page, one pattern, the same one the students list uses. The pager
+// only ever governs what is drawn: the CSV export is built on the server from the
+// filters, and print prints the summary, so neither of them can ever be clipped
+// to the page someone happened to be looking at.
+const LIST_PAGE_SIZE = 50;
+
+function pageSlice(rows, page) {
+  const pages = Math.max(1, Math.ceil(rows.length / LIST_PAGE_SIZE));
+  const current = Math.min(Math.max(1, page || 1), pages);
+  const start = (current - 1) * LIST_PAGE_SIZE;
+  return { pages, current, start, shown: rows.slice(start, start + LIST_PAGE_SIZE) };
+}
+
+function pagerMarkup(kind, rows, page) {
+  if (rows.length <= LIST_PAGE_SIZE) return "";
+  const { pages, current, start, shown } = pageSlice(rows, page);
+  return `<div class="list-pager" data-pager="${kind}"><span class="list-pager-count">Showing ${start + 1}–${start + shown.length} of ${rows.length}</span>
+    <div class="list-pager-actions"><button type="button" class="secondary" data-pager-prev="${kind}"${current === 1 ? " disabled" : ""}>Previous</button>
+    <button type="button" class="secondary" data-pager-next="${kind}"${current === pages ? " disabled" : ""}>Next</button></div></div>`;
+}
+
+function classRegisterMarkup(roster, records, page = 1) {
   if (!roster.length) {
     return `<div class="register-empty"><p class="muted">No students are enrolled in this class yet. They appear here as soon as an enrollment is approved.</p></div>`;
   }
@@ -1408,7 +1429,8 @@ function classRegisterMarkup(roster, records) {
     const record = byStudent.get(person.id);
     return record && record.status !== "Absent";
   }).length;
-  const rows = roster.map(person => {
+  const slice = pageSlice(roster, page);
+  const rows = slice.shown.map(person => {
     const record = byStudent.get(person.id) || null;
     const status = record ? record.status : "No status";
     const kind = registerStatusKind(status);
@@ -1423,15 +1445,26 @@ function classRegisterMarkup(roster, records) {
     <table class="register-table">
       <thead><tr><th class="register-mark-col"><span class="register-th-hint">Record</span></th><th>Student</th><th>Status</th><th>Checked in</th></tr></thead>
       <tbody>${rows}</tbody>
-    </table>`;
+    </table>
+    ${pagerMarkup("register", roster, slice.current)}`;
 }
 
-async function loadClassRegister(classId, records) {
+async function loadClassRegister(classId, records, page = 1) {
   const host = document.querySelector("#classRegister");
   if (!host) return;
   try {
     const roster = await api(`/api/classes/${classId}/students`, { method: "GET" });
-    host.innerHTML = classRegisterMarkup(roster, records);
+    const draw = target => {
+      host.innerHTML = classRegisterMarkup(roster, records, target);
+      host.querySelectorAll("[data-pager-prev], [data-pager-next]").forEach(button => {
+        button.onclick = () => {
+          const step = button.hasAttribute("data-pager-prev") ? -1 : 1;
+          const { current } = pageSlice(roster, target);
+          draw(current + step);
+        };
+      });
+    };
+    draw(page);
   } catch (error) {
     host.innerHTML = `<p class="muted">The class register could not be loaded.</p>`;
   }
@@ -1450,12 +1483,14 @@ function sortLiveRecords(records) {
   });
 }
 
-function liveRecordsMarkup(records, selectedIds = new Set(), options = {}) {
+function liveRecordsMarkup(records, selectedIds = new Set(), options = {}, page = 1) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
   const selectable = options.selectable !== false;
+  const ordered = sortLiveRecords(records);
+  const slice = pageSlice(ordered, page);
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
   return `<div class="table-wrap records-scroll"><table><thead><tr>${selectable ? "<th>Select</th>" : ""}<th>Student</th><th>Status</th><th>Location</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
-    ${sortLiveRecords(records).map(r => {
+    ${slice.shown.map(r => {
       const location = r.location;
       const distance = location && location.distance_meters != null
         ? `${location.distance_meters} m / ±${location.accuracy_meters} m` : "Not available";
@@ -1473,7 +1508,8 @@ function liveRecordsMarkup(records, selectedIds = new Set(), options = {}) {
       // Only add the second line when it says something the first did not.
       const locationCell = `<span class="cell-strong">${esc(locationLabel)}</span>${distance !== locationLabel ? `<span class="cell-sub">${esc(distance)}</span>` : ""}`;
       return `<tr data-record-row="${r.id}">${selectable ? `<td>${selection}</td>` : ""}<td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${locationCell}</td><td class="cell-nowrap">${esc(pulse)}</td><td class="cell-nowrap">${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
-    }).join("")}</tbody></table></div>`;
+    }).join("")}</tbody></table></div>
+    ${pagerMarkup("records", ordered, slice.current)}`;
 }
 
 // One order across the product: surname first, the way the class register reads.
@@ -1982,17 +2018,21 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   loadClassRegister(s.class_id, s.records);
   // A table that runs past the panel edge needs to say so, or it reads as
   // broken rather than scrollable.
-  const recordsWrap = document.querySelector("#liveRecords .records-scroll");
-  if (recordsWrap && recordsWrap.scrollWidth > recordsWrap.clientWidth + 4) {
-    recordsWrap.classList.add("records-scroll-fade");
-    if (!document.querySelector("#liveRecordsHint")) {
-      const hint = document.createElement("p");
-      hint.id = "liveRecordsHint";
-      hint.className = "records-scroll-hint";
-      hint.textContent = "Scroll sideways for the remaining columns.";
-      recordsWrap.insertAdjacentElement("afterend", hint);
+  function applyRecordsHint() {
+    const recordsWrap = document.querySelector("#liveRecords .records-scroll");
+    if (!recordsWrap) return;
+    if (recordsWrap.scrollWidth > recordsWrap.clientWidth + 4) {
+      recordsWrap.classList.add("records-scroll-fade");
+      if (!document.querySelector("#liveRecordsHint")) {
+        const hint = document.createElement("p");
+        hint.id = "liveRecordsHint";
+        hint.className = "records-scroll-hint";
+        hint.textContent = "Scroll sideways for the remaining columns.";
+        recordsWrap.insertAdjacentElement("afterend", hint);
+      }
     }
   }
+  applyRecordsHint();
   const manualStudentSelect=document.querySelector("#manualStudent");
   const manualRecordButton=document.querySelector("#manualRecord");
   api(`/api/classes/${s.class_id}/students`,{method:"GET"}).then(students=>{
@@ -2028,6 +2068,20 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");
   const selectionCount=document.querySelector("#bulkSelectionCount");
+  let liveRecordsAll = [];
+  let liveRecordsPage = 1;
+  function drawLiveRecords() {
+    liveRecords.innerHTML = liveRecordsMarkup(liveRecordsAll, selectedRecordIds, {}, liveRecordsPage);
+    liveRecords.querySelectorAll("[data-pager-prev], [data-pager-next]").forEach(button => {
+      button.onclick = () => {
+        const step = button.hasAttribute("data-pager-prev") ? -1 : 1;
+        const { current } = pageSlice(sortLiveRecords(liveRecordsAll), liveRecordsPage);
+        liveRecordsPage = current + step;
+        drawLiveRecords();
+      };
+    });
+    applyRecordsHint();
+  }
   function setLiveRecords(records) {
     const pendingIds = new Set(
       records.filter(record=>record.status==="Pending review").map(record=>record.id)
@@ -2035,7 +2089,9 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     for (const id of selectedRecordIds) {
       if (!pendingIds.has(id)) selectedRecordIds.delete(id);
     }
-    liveRecords.innerHTML=liveRecordsMarkup(records,selectedRecordIds);
+    liveRecordsAll = records;
+    liveRecordsPage = 1;
+    drawLiveRecords();
     if(selectionCount) selectionCount.textContent=`${selectedRecordIds.size} selected`;
     if(allowSelectedButton) allowSelectedButton.disabled=selectedRecordIds.size===0;
   }
@@ -2063,6 +2119,10 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       toast(`Attendance ${decision==="allow"?"approved":"denied"}`, decision === "allow" ? "success" : "info");
     } catch(e) { button.disabled=false; toast(e.message); }
   };
+  // The first paint comes from the template above, so hand its pager the same
+  // handlers the later redraws get.
+  liveRecordsAll = s.records;
+  drawLiveRecords();
   if (allowSelectedButton) allowSelectedButton.onclick=async()=>{
     const recordIds=[...selectedRecordIds];
     if(!recordIds.length)return;
