@@ -1226,8 +1226,33 @@ function liveRecordsMarkup(records, selectedIds = new Set()) {
     }).join("")}</tbody></table></div>`;
 }
 
+// One order across the product: surname first, the way the class register reads.
+function userSurname(user) {
+  const stored = (user.surname || "").trim();
+  if (stored) return stored;
+  const parts = String(user.name || "").trim().split(/\s+/);
+  return parts.length > 1 ? parts[parts.length - 1] : parts[0] || "";
+}
+
+function userGivenName(user) {
+  const stored = (user.given_name || "").trim();
+  if (stored) return stored;
+  const parts = String(user.name || "").trim().split(/\s+/);
+  return parts.length > 1 ? parts.slice(0, -1).join(" ") : "";
+}
+
+function sortUsersBySurname(rows) {
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  return [...rows].sort((a, b) =>
+    collator.compare(userSurname(a), userSurname(b))
+    || collator.compare(userGivenName(a), userGivenName(b))
+    || collator.compare(String(a.student_id || ""), String(b.student_id || ""))
+    || collator.compare(String(a.username || ""), String(b.username || ""))
+    || a.id - b.id);
+}
+
 async function renderUsers(main, role) {
-  const users = await api(`/api/users?role=${role}`, { method:"GET" });
+  const users = sortUsersBySurname(await api(`/api/users?role=${role}`, { method:"GET" }));
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${role} management</h2><button id="addUser" class="primary">Add ${role.toLowerCase()}</button></div>
     <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, or ID" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
     <div id="userTable"></div><div id="userPager" class="list-pager"></div></section>
