@@ -1257,6 +1257,7 @@ def create_app():
         } if user_ids else {}
         return jsonify([{"id": u.id, "name": u.name, "username": u.username, "email": u.email,
                          "role": u.role, "student_id": u.student_id, "active": u.active,
+                         "surname": u.surname, "given_name": u.given_name,
                          "cor_uploaded": bool(
                              u.role == "Student"
                              and profiles.get(u.id)
