@@ -529,9 +529,9 @@ function renderShell() {
     `<button class="nav-item ${page === name ? "active" : ""}" data-page="${esc(name)}">${esc(name)}</button>`
   ).join("");
   app.innerHTML = `<div class="app-shell">
-    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></div></aside>
+    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}${themeToggleMarkup()}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
@@ -1430,7 +1430,9 @@ async function renderSessions(main, liveOnly=false) {
       ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip">${esc(s.status)}</span><button class="secondary" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
     ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
       <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
-      <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label></div>
+      <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label>
+      <label>Length (minutes)<input name="duration_minutes" type="number" min="15" max="480" step="5" value="60" required></label></div>
+      <p class="muted">The session closes itself five minutes after this length and marks anyone without a record absent. Reopen it in one tap if it runs longer.</p>
       <label class="legal-agreement"><input name="pulse_enabled" id="sessionPulse" type="checkbox"><span>Ask students to confirm with their camera (pulse confirmation)</span></label>
       <div class="form-actions"><button type="button" id="cancelSession" class="secondary">Cancel</button><button class="primary">Create draft</button></div></form></dialog>`:""}`;
   const dialog=document.querySelector("#sessionDialog");
@@ -1440,7 +1442,7 @@ async function renderSessions(main, liveOnly=false) {
     document.querySelector("#createSession").onclick=()=>dialog.showModal();
     document.querySelector("#cancelSession").onclick=()=>dialog.close();
     document.querySelector("#sessionForm").onsubmit=async event=>{
-      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);d.pulse_enabled=d.pulse_enabled==="on";
+      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);d.duration_minutes=Number(d.duration_minutes);d.pulse_enabled=d.pulse_enabled==="on";
       try{await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Draft session created", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}
     };
   }
@@ -1948,10 +1950,7 @@ function renderScanner(main) {
       </section>
       <aside class="scanner-info">
         <div class="scanner-info-note"><strong>Good to know</strong><span>Location is asked for when you start the camera. If it is unavailable or inconclusive, your attendance goes to your instructor for review.</span></div>
-        <section class="panel pulse-info"><h2>Optional light sync</h2>
-          <p id="pulseMessage" class="muted" role="status">Light sync connects during an active session. It may flash your screen; avoid it if you are sensitive to flashing lights.</p>
-        </section>
-      </aside>
+            </aside>
     </div>
   </div>`;
   let scanInProgress=false;
@@ -2045,44 +2044,6 @@ function renderScanner(main) {
       button.textContent="Try camera again";
     }
   };
-  api("/api/sessions",{method:"GET"}).then(async sessions=>{
-    const active=sessions.find(s=>s.status==="active");
-    const pulseMessage=document.querySelector("#pulseMessage");
-    if(!active) {
-      if(pulseMessage)pulseMessage.textContent="No active session for light sync.";
-      return;
-    }
-    await loadExternalScript("https://cdn.socket.io/4.7.5/socket.io.min.js","io");
-    if(!pulseMessage?.isConnected)return;
-    const socket=window.io();
-    socket.on("connect",()=>{
-      pulseMessage.textContent="Connecting to light sync...";
-      socket.emit("join_pulse",{session_id:active.id});
-    });
-    socket.on("pulse_status",()=>pulseMessage.textContent="Connected to light sync.");
-    socket.on("pulse_error",data=>pulseMessage.textContent=`Light sync unavailable: ${data.message}`);
-    socket.on("connect_error",()=>pulseMessage.textContent="Light sync connection failed. Check HTTPS and your network.");
-    socket.on("pulse_started",data=>{
-      pulseMessage.textContent="Light sync signal received.";
-      const timestamp=data.scheduled_at;
-      const scheduled=Date.parse(/[zZ]|[+-]\d{2}:\d{2}$/.test(timestamp)?timestamp:`${timestamp}Z`);
-      if(!Number.isFinite(scheduled)) {
-        pulseMessage.textContent="Light sync received invalid timing data.";
-        return;
-      }
-      const interval=Math.max(200,1000/data.frequency);
-      for(let i=0;i<data.pulse_count;i++){
-        setTimeout(()=>{
-          document.body.classList.add("pulse-flash");
-          setTimeout(()=>document.body.classList.remove("pulse-flash"),data.flash_duration);
-        },Math.max(0,scheduled-Date.now()+i*interval));
-      }
-    });
-    socket.on("pulse_stopped",()=>pulseMessage.textContent="Light sync stopped.");
-  }).catch(error=>{
-    const pulseMessage=document.querySelector("#pulseMessage");
-    if(pulseMessage)pulseMessage.textContent=`Light sync unavailable: ${error.message}`;
-  });
 }
 
 async function renderMyAttendance(main) {
