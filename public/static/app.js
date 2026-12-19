@@ -1237,6 +1237,10 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       steps.push({level:"#ffffff",ms:flashMs});
       steps.push({level:"#000000",ms:Math.max(120,gap-flashMs)});
     });
+    // A pattern of N gaps needs N+1 flashes: the gaps are the distances between
+    // flash onsets, so the last gap only becomes visible with a flash after it.
+    // Without this the phone never sees the third interval.
+    steps.push({level:"#ffffff",ms:flashMs});
     const expiresAtMs=new Date(expiresAt).getTime();
     let index=0;
     const step=()=>{
