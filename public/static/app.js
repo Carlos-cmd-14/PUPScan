@@ -139,8 +139,45 @@ function enterApp(message) {
   if (message) toast(message, "success");
 }
 
+const THEME_KEY = "pupscan-theme";
+function preferredTheme() {
+  const stored = localStorage.getItem(THEME_KEY);
+  if (stored === "light" || stored === "dark") return stored;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  document.querySelectorAll("[data-theme-toggle]").forEach(button => {
+    const on = theme === "dark";
+    button.setAttribute("aria-checked", on ? "true" : "false");
+    button.dataset.state = on ? "on" : "off";
+    const label = button.querySelector(".theme-toggle-label");
+    if (label) label.textContent = on ? "Dark" : "Light";
+  });
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", theme === "dark" ? "#120B0D" : "#8C1D40");
+}
+function initTheme() {
+  applyTheme(preferredTheme());
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  localStorage.setItem(THEME_KEY, next);
+  applyTheme(next);
+}
+function themeToggleMarkup() {
+  return '<button type="button" class="theme-toggle" data-theme-toggle role="switch" aria-checked="false" aria-label="Dark mode"><span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-knob"></span></span><span class="theme-toggle-label">Light</span></button>';
+}
+function bindThemeToggles() {
+  document.querySelectorAll("[data-theme-toggle]").forEach(button => {
+    button.onclick = toggleTheme;
+  });
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+}
+
 function renderCheckIn(token) {
-  app.innerHTML = `<main class="login-page">
+  app.innerHTML = `<main class="login-page student-surface">
+    <div class="student-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Check in to this class</h1>
@@ -150,6 +187,7 @@ function renderCheckIn(token) {
       <p class="legal-links"><button id="checkInExit" class="text-button" type="button">Go to my dashboard</button></p>
     </section>
   </main>`;
+  bindThemeToggles();
   const detail = document.querySelector("#checkInDetail");
   const action = document.querySelector("#checkInAction");
   const status = document.querySelector("#checkInStatus");
@@ -387,11 +425,12 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${themeToggleMarkup()}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
   loadProfileAvatar();
+  bindThemeToggles();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
   document.querySelector("#logoutButton").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
@@ -1779,4 +1818,5 @@ async function renderNotifications(main) {
   main.innerHTML=`<section class="panel"><h2>Notifications</h2>${d.notifications&&d.notifications.length?d.notifications.map(n=>`<div class="activity-row"><span>!</span><div><strong>${esc(n.title)}</strong><small>${esc(n.message)}</small></div></div>`).join(""):"<p class=\"muted\">No notifications.</p>"}</section>`;
 }
 
+initTheme();
 init();
