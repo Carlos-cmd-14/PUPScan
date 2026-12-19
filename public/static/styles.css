@@ -32,6 +32,10 @@
 --radius-14:14px;
 --radius-16:16px;
 --radius-22:22px;
+--card-warm:#FDFBFC;
+--warm-tint:#FBF6F7;
+--chip-warm:#F7EBEF;
+--wash:rgba(140,29,64,.055);
 --motion-fast:.14s;
 --motion-base:.22s;
 --motion-slow:.32s;
@@ -695,3 +699,41 @@ dialog[open]{animation:dialog-in .18s var(--ease-standard) both}
   .avatar-menu-link{display:flex;align-items:center;min-height:40px;text-decoration:none}
   .avatar-menu-link:hover{background:var(--burgundy-soft);color:var(--burgundy)}
 }
+
+/* ---------------------------------------------------------------------------
+   Personality pass. Warmer surfaces, one emphasis per headline, and the flash
+   mark in the two places a person is not working: an empty state, and the
+   moment a check-in is confirmed. Everything here reads from the scale; no new
+   magic numbers, and the washes are built from the brand colour at low alpha.
+   --------------------------------------------------------------------------- */
+
+/* The page is a soft plane, not a flat one. */
+body{background:radial-gradient(1200px 620px at 8% -12%,var(--wash),transparent 62%),var(--bg)}
+
+/* Panels and cards: a warm vertical wash instead of flat white, and the panel
+   radius moves up to the card step so the surfaces read as one family. */
+.app-shell .panel{background:linear-gradient(180deg,#FFFFFF 0%,var(--card-warm) 100%);border-radius:var(--radius-22)}
+.app-shell .stat-card{background:linear-gradient(180deg,#FFFFFF 0%,var(--card-warm) 100%);border-radius:var(--radius-22)}
+[data-theme="dark"] .app-shell .panel,[data-theme="dark"] .app-shell .stat-card{background:linear-gradient(180deg,rgba(58,32,39,.72) 0%,rgba(46,25,31,.66) 100%)}
+
+/* No grey boxes: the flat table head and the flat chip take warm tints. */
+th{background:var(--warm-tint)}
+.chip{background:var(--chip-warm);color:var(--burgundy)}
+[data-theme="dark"] th{background:rgba(255,255,255,.04)}
+
+/* One emphasised word per headline, and one idea for it everywhere: heavier
+   weight plus a thick underline drawn inside the line box, in whatever colour
+   the text already is. That is what makes it work on burgundy heroes and on
+   light panels without a second treatment, and it never moves the layout. */
+.hl{font-weight:800;background-image:linear-gradient(currentColor,currentColor);background-repeat:no-repeat;background-size:100% .13em;background-position:0 94%}
+
+/* The mark that says PUPScan without saying it: empty states and the check-in
+   confirmation only. 20px, muted, never in a working surface. */
+.brand-mark{display:block;width:20px;height:20px;margin:0 auto var(--space-10);color:var(--burgundy);opacity:.55}
+.empty-state .brand-mark{margin-bottom:var(--space-12)}
+[data-theme="dark"] .brand-mark{color:#FF9DA9;opacity:.6}
+.result-card .brand-mark{margin:0 auto var(--space-12);opacity:.7}
+
+/* The empty state itself, so the mark has somewhere to sit. */
+.empty-state{display:grid;place-items:center;gap:var(--space-4);padding:var(--space-28) var(--space-16);text-align:center}
+.empty-state p{margin:0;color:var(--muted);font-size:var(--text-13)}
