@@ -2,6 +2,8 @@ from functools import wraps
 import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
+from flask_limiter.util import get_remote_address
+from extensions import limits_off, limiter
 from models import apply_name_split, db, User, AuditLog, LegalConsent
 
 auth_bp = Blueprint("auth", __name__)
@@ -36,7 +38,19 @@ def roles_required(*roles):
     return decorator
 
 
+def login_rate_key():
+    """Per address and per identifier.
+
+    One account cannot be guessed at speed, and a shared campus network is not
+    punished for somebody else's typos.
+    """
+    payload = request.get_json(silent=True) or {}
+    identifier = str(payload.get("username", "")).strip().lower()[:80]
+    return f"login|{get_remote_address()}|{identifier}"
+
+
 @auth_bp.post("/api/login")
+@limiter.limit("10 per minute", key_func=login_rate_key, exempt_when=limits_off)
 def login():
     data = request.get_json(silent=True) or {}
     identifier = str(data.get("username", "")).strip()
