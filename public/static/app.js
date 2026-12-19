@@ -2342,6 +2342,16 @@ async function renderMyAttendance(main) {
   main.innerHTML=`<section class="panel"><div class="panel-head"><h2>My attendance history</h2><span class="chip">${esc(d.percentage+"% attendance")}</span></div>${table(["Class","Status","Recorded"],d.records.map(r=>[r.class,r.status,new Date(r.time).toLocaleString()]))}</section>`;
 }
 
+function reportRangeLabel(from, to) {
+  const format = value => value
+    ? new Date(`${value}T00:00:00`).toLocaleDateString()
+    : "";
+  if (from && to && from !== to) return `${format(from)} to ${format(to)}`;
+  if (from) return format(from);
+  if (to) return `Up to ${format(to)}`;
+  return "All dates";
+}
+
 async function renderReports(main, prefill) {
   const [classes,sessions]=await Promise.all([
     api("/api/classes",{method:"GET"}),
@@ -2350,7 +2360,7 @@ async function renderReports(main, prefill) {
   main.innerHTML=`<section class="report-hero">
       <span class="hero-eyebrow">Reporting workspace</span>
       <h1>Build an attendance report</h1>
-      <p>Choose a subject and date to create a focused attendance export. Add an overview if you want to include context for the report.</p>
+      <p>Choose a subject and a date range to build a focused attendance export. Narrow it by status, and add an overview if you want the report to carry context.</p>
     </section>
     <div class="report-grid">
       <section class="panel"><h2>Report details</h2>
@@ -2359,7 +2369,17 @@ async function renderReports(main, prefill) {
             <option value="">Select a subject</option>
             ${classes.map(course=>`<option value="${course.id}">${esc(course.name)} · ${esc(course.section)}</option>`).join("")}
           </select></label>
-          <label>Date<input name="date" id="reportDate" type="date" value="${localDateValue()}" required></label>
+          <div class="form-grid report-range">
+            <label>From<input name="from" id="reportFrom" type="date" value="${localDateValue()}"></label>
+            <label>To<input name="to" id="reportTo" type="date" value="${localDateValue()}"></label>
+          </div>
+          <label>Status<select name="status" id="reportStatus">
+            <option value="">All statuses</option>
+            <option value="Present">Present</option>
+            <option value="Late">Late</option>
+            <option value="Absent">Absent</option>
+            <option value="Pending review">Pending review</option>
+          </select></label>
           <label>Overview <span class="field-optional">Optional</span><textarea name="overview" id="reportOverview" rows="4" maxlength="500" placeholder="Add a short note about this report"></textarea></label>
           <div class="report-actions"><button class="primary" type="submit" ${classes.length?"":"disabled"}>Download filtered CSV</button><button class="secondary" id="printReport" type="button">Print overview</button></div>
           ${classes.length?"":'<p class="muted">No subjects are available for your account.</p>'}
@@ -2371,7 +2391,9 @@ async function renderReports(main, prefill) {
     </div>`;
   const form=document.querySelector("#reportForm");
   const subjectSelect=document.querySelector("#reportClass");
-  const dateInput=document.querySelector("#reportDate");
+  const dateInput=document.querySelector("#reportFrom");
+  const toInput=document.querySelector("#reportTo");
+  const statusInput=document.querySelector("#reportStatus");
   const overviewInput=document.querySelector("#reportOverview");
   const preview=document.querySelector("#reportPreview");
   if (prefill && prefill.classId) {
@@ -2384,10 +2406,19 @@ async function renderReports(main, prefill) {
       preview.innerHTML='<p class="muted">Choose a subject to preview the attendance summary.</p>';
       return;
     }
+    const from=dateInput.value;
+    const to=toInput.value||from;
+    const wantedStatus=statusInput.value;
+    const inRange=sessionDate=>{
+      if(from&&sessionDate<from) return false;
+      if(to&&sessionDate>to) return false;
+      return true;
+    };
     const reportSessions=sessions.filter(session=>
-      String(session.class_id)===subjectSelect.value&&session.session_date===dateInput.value
+      String(session.class_id)===subjectSelect.value&&inRange(session.session_date)
     );
-    const records=reportSessions.flatMap(session=>session.records);
+    const allRecords=reportSessions.flatMap(session=>session.records);
+    const records=wantedStatus?allRecords.filter(record=>record.status===wantedStatus):allRecords;
     const counts={
       Present:records.filter(record=>record.status==="Present").length,
       Late:records.filter(record=>record.status==="Late").length,
@@ -2395,14 +2426,15 @@ async function renderReports(main, prefill) {
       "Pending review":records.filter(record=>record.status==="Pending review").length,
     };
     preview.innerHTML=`<div class="report-meta"><div><small>Subject</small><strong>${esc(course.name)} · ${esc(course.section)}</strong></div>
-      <div><small>Date</small><strong>${esc(dateInput.value?new Date(`${dateInput.value}T00:00:00`).toLocaleDateString():"Choose a date")}</strong></div>
+      <div><small>Dates</small><strong>${esc(reportRangeLabel(from,to))}</strong></div>
+      ${wantedStatus?`<div><small>Status</small><strong>${esc(wantedStatus)}</strong></div>`:""}
       ${overviewInput.value.trim()?`<div class="report-overview"><small>Overview</small><p>${esc(overviewInput.value.trim())}</p></div>`:""}
       <div class="report-counts"><div><small>Sessions</small><strong>${reportSessions.length}</strong></div><div><small>Records</small><strong>${records.length}</strong></div>
         <div><small>Present</small><strong>${counts.Present}</strong></div><div><small>Late</small><strong>${counts.Late}</strong></div>
         <div><small>Absent</small><strong>${counts.Absent}</strong></div><div><small>Pending review</small><strong>${counts["Pending review"]}</strong></div></div>
       ${reportSessions.length?"":'<p class="muted">No attendance sessions were found for this subject and date.</p>'}</div>`;
   }
-  [subjectSelect,dateInput,overviewInput].forEach(control=>
+  [subjectSelect,dateInput,toInput,statusInput,overviewInput].forEach(control=>
     control.addEventListener(control===overviewInput?"input":"change",updateReportPreview)
   );
   updateReportPreview();
@@ -2410,6 +2442,7 @@ async function renderReports(main, prefill) {
   form.onsubmit=async event=>{
     event.preventDefault();
     const data=Object.fromEntries(new FormData(form));
+    delete data.date;
     try {
       const response=await fetch("/api/reports/csv",{
         method:"POST",
