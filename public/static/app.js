@@ -203,9 +203,10 @@ async function init() {
   csrf = csrfData.token;
   const session = await api("/api/session", { method: "GET" });
   if (!session.authenticated) {
+    // Read the address before renderLogin tidies it, or the flag is gone.
+    const wantsSignup = new URLSearchParams(location.search).get("signup") === "1";
     renderLogin();
-    // A legal page opened from create-account sends the reader back here.
-    if (new URLSearchParams(location.search).get("signup") === "1") renderSignup();
+    if (wantsSignup) renderSignup();
   } else {
     currentUser = session.user;
     if (session.policy_accepted) {
@@ -386,6 +387,9 @@ function renderCheckIn(token) {
 }
 
 function renderLogin() {
+  if (location.search === "?signup=1") {
+    try { history.replaceState(null, "", "/"); } catch (error) { /* ignore */ }
+  }
   app.innerHTML = `<main class="login-page">
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
@@ -399,7 +403,6 @@ function renderLogin() {
         <button class="primary" type="submit">Sign in</button>
       </form>
       <p class="signup-prompt">New student or instructor? <button id="signupButton" class="text-button" type="button">Create an account</button></p>
-      <p class="legal-links"><a href="/data-policy?from=login" target="_blank" rel="noopener">Data Policy</a><a href="/terms?from=login" target="_blank" rel="noopener">Terms and Conditions</a></p>
     </section>
   </main>`;
   bindPasswordToggles();
@@ -428,7 +431,7 @@ function renderPolicyAgreement() {
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Review our policies</h1>
       <p>Before using PUPScan, review and agree to the Data Policy and Terms and Conditions.</p>
-      <p class="legal-links"><a href="/data-policy?from=signup" target="_blank" rel="noopener">Read Data Policy</a><a href="/terms?from=signup" target="_blank" rel="noopener">Read Terms and Conditions</a></p>
+      <p class="legal-links"><a href="/data-policy?from=signup">Read Data Policy</a><a href="/terms?from=signup">Read Terms and Conditions</a></p>
       <form id="legalAgreementForm">
         <label class="legal-agreement"><input id="agreeToPolicy" name="agree_to_policy" type="checkbox" required><span>I have read and agree to the Data Policy and Terms and Conditions.</span></label>
         <button class="primary" type="submit">Agree and continue</button>
@@ -461,7 +464,38 @@ function renderPolicyAgreement() {
   };
 }
 
+const SIGNUP_DRAFT_KEY = "pupscan.signup.draft";
+const SIGNUP_URL = "/?signup=1";
+
+function saveSignupDraft(form) {
+  // Never the passwords: only what someone would be annoyed to retype.
+  const fields = ["name", "username", "email", "student_id", "role"];
+  const draft = {};
+  fields.forEach(field => {
+    const input = form.elements[field];
+    if (input && input.value) draft[field] = input.value;
+  });
+  try {
+    sessionStorage.setItem(SIGNUP_DRAFT_KEY, JSON.stringify(draft));
+  } catch (error) { /* private mode: the draft is a convenience, not a promise */ }
+}
+
+function readSignupDraft() {
+  try {
+    return JSON.parse(sessionStorage.getItem(SIGNUP_DRAFT_KEY) || "{}");
+  } catch (error) {
+    return {};
+  }
+}
+
+function clearSignupDraft() {
+  try { sessionStorage.removeItem(SIGNUP_DRAFT_KEY); } catch (error) { /* ignore */ }
+}
+
 function renderSignup() {
+  if (location.search !== "?signup=1") {
+    try { history.replaceState(null, "", SIGNUP_URL); } catch (error) { /* ignore */ }
+  }
   app.innerHTML = `<main class="login-page">
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
@@ -481,7 +515,7 @@ function renderSignup() {
           <button class="password-toggle" type="button" data-password-toggle="signupConfirmPassword" aria-controls="signupConfirmPassword" aria-label="Show password" aria-pressed="false">Show</button>
         </div></div>
         <label class="legal-agreement"><input id="agreeToPolicy" name="agree_to_policy" type="checkbox" required><span>I have read and agree to the Data Policy and Terms and Conditions.</span></label>
-        <p class="legal-links"><a href="/data-policy?from=signup" target="_blank" rel="noopener">Read Data Policy</a><a href="/terms?from=signup" target="_blank" rel="noopener">Read Terms and Conditions</a></p>
+        <p class="legal-links"><a href="/data-policy?from=signup">Read Data Policy</a><a href="/terms?from=signup">Read Terms and Conditions</a></p>
         <button class="primary" type="submit">Create account</button>
       </form>
       <p class="signup-prompt">Already registered? <button id="backToLogin" class="text-button" type="button">Sign in</button></p>
@@ -495,6 +529,20 @@ function renderSignup() {
     document.querySelector("#studentIdField").classList.toggle("hidden",!isStudent);
     studentId.required=isStudent;
   });
+  // Put back what they had typed before they went to read the terms.
+  const draft = readSignupDraft();
+  const form = document.querySelector("#signupForm");
+  Object.keys(draft).forEach(field => {
+    const input = form.elements[field];
+    if (input) input.value = draft[field];
+  });
+  if (form.elements.role && form.elements.role.value !== "Student") {
+    document.querySelector("#studentIdField").classList.add("hidden");
+    document.querySelector("#signupStudentId").required = false;
+  }
+  form.addEventListener("input", () => saveSignupDraft(form));
+  form.addEventListener("change", () => saveSignupDraft(form));
+
   document.querySelector("#backToLogin").onclick=renderLogin;
   document.querySelector("#signupForm").addEventListener("submit",async event=>{
     event.preventDefault();
@@ -507,6 +555,7 @@ function renderSignup() {
     delete data.confirm_password;
     try {
       const result=await api("/api/signup",{method:"POST",body:JSON.stringify(data)});
+      clearSignupDraft();
       currentUser=result.user;
       page="Dashboard";
       if (result.policy_accepted) {
@@ -531,7 +580,7 @@ function renderShell() {
     `<button class="nav-item ${page === name ? "active" : ""}" data-page="${esc(name)}">${esc(name)}</button>`
   ).join("");
   app.innerHTML = `<div class="app-shell">
-    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy?from=app" target="_blank" rel="noopener">Data Policy</a><a href="/terms?from=app" target="_blank" rel="noopener">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
+    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy?from=app" >Data Policy</a><a href="/terms?from=app">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
     <div class="workspace">
       <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
