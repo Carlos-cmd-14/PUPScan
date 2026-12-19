@@ -115,8 +115,6 @@ class AttendanceSession(db.Model):
     duration_minutes = db.Column(db.Integer, default=60, nullable=False)
     late_threshold_minutes = db.Column(db.Integer, default=15, nullable=False)
     status = db.Column(db.String(20), default="draft", nullable=False)
-    token_hash = db.Column(db.String(64))
-    token_expires_at = db.Column(db.DateTime)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     class_ = db.relationship("Class", back_populates="sessions")
     instructor = db.relationship("User")

@@ -96,21 +96,66 @@ def record_audit(actor_id, action, details=None, *, class_id=None, session_id=No
     return event
 
 
+def public_base_url():
+    configured = app.config.get("PUBLIC_BASE_URL")
+    if configured:
+        return configured
+    return request.url_root.rstrip("/")
+
+
 def create_session_qr(session):
     raw = secrets.token_urlsafe(24)
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
+    expires_at = utcnow() + timedelta(minutes=app.config["QR_TOKEN_TTL_MINUTES"])
     QRToken.query.filter_by(session_id=session.id, active=True).update({"active": False})
     db.session.add(QRToken(
         session_id=session.id,
         token_hash=token_hash,
-        expires_at=datetime.max,
+        expires_at=expires_at,
         active=True,
     ))
-    image = qrcode.make(request.url_root.rstrip("/") + "/scan.html?token=" + raw)
+    image = qrcode.make(public_base_url() + "/scan.html?token=" + raw)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     data_uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
-    return {"token": raw, "qr": data_uri, "expires_at": None}
+    return {
+        "token": raw,
+        "qr": data_uri,
+        "expires_at": utc_isoformat(expires_at),
+        "ttl_minutes": app.config["QR_TOKEN_TTL_MINUTES"],
+    }
+
+
+def attendance_status_for(session, now=None):
+    now = now or utcnow()
+    elapsed = max(0, int((now - session.start_time).total_seconds() // 60))
+    return "Late" if elapsed >= session.late_threshold_minutes else "Present"
+
+
+def enrolled_student_ids(class_id):
+    return [
+        enrollment.user_id
+        for enrollment in Enrollment.query.filter_by(class_id=class_id, active=True).all()
+    ]
+
+
+def mark_missing_students_absent(session):
+    recorded = {
+        record.student_id
+        for record in AttendanceRecord.query.filter_by(session_id=session.id).all()
+    }
+    created = 0
+    for student_id in enrolled_student_ids(session.class_id):
+        if student_id in recorded:
+            continue
+        db.session.add(AttendanceRecord(
+            session_id=session.id,
+            student_id=student_id,
+            status="Absent",
+            source="session_close",
+        ))
+        created += 1
+    return created
 
 
 def apply_location_review(record, decision, actor_id):
@@ -274,7 +319,11 @@ def create_app():
         CAMPUS_LATITUDE=float(os.environ.get("PUPSCAN_CAMPUS_LATITUDE", "14.699749")),
         CAMPUS_LONGITUDE=float(os.environ.get("PUPSCAN_CAMPUS_LONGITUDE", "121.0821838")),
         GEOFENCE_RADIUS_METERS=float(os.environ.get("PUPSCAN_GEOFENCE_RADIUS_METERS", "100")),
+        QR_TOKEN_TTL_MINUTES=int(os.environ.get("PUPSCAN_QR_TOKEN_TTL_MINUTES", "15")),
+        PUBLIC_BASE_URL=os.environ.get("PUPSCAN_PUBLIC_BASE_URL", "").strip().rstrip("/"),
     )
+    if not 1 <= app.config["QR_TOKEN_TTL_MINUTES"] <= 1440:
+        raise ValueError("PUPSCAN_QR_TOKEN_TTL_MINUTES must be between 1 and 1440")
     if not -90 <= app.config["CAMPUS_LATITUDE"] <= 90:
         raise ValueError("PUPSCAN_CAMPUS_LATITUDE must be between -90 and 90")
     if not -180 <= app.config["CAMPUS_LONGITUDE"] <= 180:
@@ -1086,13 +1135,55 @@ def create_app():
         s = db.session.get(AttendanceSession, session_id)
         if not s or s.instructor_id != current_user.id:
             return jsonify(error="Forbidden"), 403
+        was_running = s.status == "active"
         s.status = "ended"
         s.end_time = utcnow()
         QRToken.query.filter_by(session_id=s.id, active=True).update({"active": False})
-        record_audit(current_user.id, "session_ended", f"Session {s.id}",
+        absent_count = mark_missing_students_absent(s) if was_running else 0
+        record_audit(current_user.id, "session_ended",
+                     f"Session {s.id}: {absent_count} marked absent",
                      class_id=s.class_id, session_id=s.id)
         db.session.commit()
-        return jsonify(ok=True)
+        return jsonify(ok=True, absent_recorded=absent_count)
+
+    @app.get("/api/attendance/check-in")
+    @roles_required("Student")
+    def attendance_check_in_status():
+        raw = request.args.get("token", "").strip()
+        if not raw:
+            return jsonify(error="QR token is required", reason="token_missing"), 400
+        qr = QRToken.query.filter_by(
+            token_hash=hashlib.sha256(raw.encode()).hexdigest()
+        ).first()
+        if not qr:
+            return jsonify(state="token_invalid")
+        s = qr.session
+        now = utcnow()
+        enrolled = Enrollment.query.filter_by(
+            class_id=s.class_id, user_id=current_user.id, active=True
+        ).first() is not None
+        payload = {"state": "open", "expires_at": utc_isoformat(qr.expires_at)}
+        if enrolled:
+            payload["session"] = {
+                "id": s.id, "title": s.title, "class": s.class_.name,
+                "section": s.class_.section, "status": s.status,
+            }
+        if s.status == "ended" or (s.end_time is not None and s.end_time <= now):
+            payload["state"] = "session_ended"
+        elif s.status != "active":
+            payload["state"] = "session_not_started"
+        elif not qr.active or qr.expires_at <= now:
+            payload["state"] = "code_expired"
+        elif not enrolled:
+            payload["state"] = "not_enrolled"
+        else:
+            existing = AttendanceRecord.query.filter_by(
+                session_id=s.id, student_id=current_user.id
+            ).first()
+            if existing:
+                payload["state"] = "already_recorded"
+                payload["record_status"] = existing.status
+        return jsonify(payload)
 
     @app.post("/api/attendance/scan")
     @roles_required("Student")
@@ -1100,7 +1191,7 @@ def create_app():
         d = request.get_json(silent=True) or {}
         raw = str(d.get("token", "")).strip()
         if not raw:
-            return jsonify(error="QR token is required"), 400
+            return jsonify(error="QR token is required", reason="token_missing"), 400
         location = d.get("location")
         location_result = "unavailable"
         distance = accuracy = None
@@ -1129,26 +1220,31 @@ def create_app():
         token_hash = hashlib.sha256(raw.encode()).hexdigest()
         qr = QRToken.query.filter_by(token_hash=token_hash, active=True).first()
         if not qr:
-            return jsonify(error="This QR code is invalid or has been ended"), 410
+            return jsonify(error="This QR code is invalid or has been ended",
+                           reason="token_invalid"), 410
         s = qr.session
         now = utcnow()
-        if (
-            s.status != "active" or qr.expires_at <= now
-            or (s.end_time is not None and s.end_time <= now)
-        ):
+        if s.status != "active" or qr.expires_at <= now \
+                or (s.end_time is not None and s.end_time <= now):
             qr.active = False
             db.session.commit()
-            return jsonify(error="This attendance session is inactive or expired"), 410
+            reason = (
+                "session_ended"
+                if s.status == "ended" or (s.end_time is not None and s.end_time <= now)
+                else "code_expired"
+            )
+            return jsonify(error="This attendance session is inactive or expired",
+                           reason=reason), 410
         enrollment = Enrollment.query.filter_by(class_id=s.class_id, user_id=current_user.id, active=True).first()
         if not enrollment:
-            return jsonify(error="You are not enrolled in this class"), 403
+            return jsonify(error="You are not enrolled in this class",
+                           reason="not_enrolled"), 403
         existing = AttendanceRecord.query.filter_by(session_id=s.id, student_id=current_user.id).first()
         if existing:
             return jsonify(error="Attendance has already been recorded for this session",
-                           status=existing.status), 409
-        elapsed = max(0, int((now - s.start_time).total_seconds() // 60))
+                           reason="already_recorded", status=existing.status), 409
         if location_result == "verified":
-            status = "Late" if elapsed >= s.late_threshold_minutes else "Present"
+            status = attendance_status_for(s, now)
         else:
             status = "Pending review"
         record = AttendanceRecord(session_id=s.id, student_id=current_user.id, status=status)
@@ -1166,6 +1262,52 @@ def create_app():
         db.session.commit()
         return jsonify(ok=True, status=status, location_result=location_result,
                        distance_meters=round(distance, 1) if distance is not None else None)
+
+    @app.post("/api/sessions/<int:session_id>/attendance")
+    @roles_required("Instructor")
+    def record_attendance_manually(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        d = request.get_json(silent=True) or {}
+        student = None
+        if str(d.get("user_id", "")).strip():
+            try:
+                student = db.session.get(User, int(d["user_id"]))
+            except (TypeError, ValueError):
+                return jsonify(error="Select a student from this class"), 400
+        elif str(d.get("student_id", "")).strip():
+            student = User.query.filter_by(
+                student_id=str(d["student_id"]).strip(), role="Student"
+            ).first()
+        if not student or student.role != "Student" or not student.active:
+            return jsonify(error="No active student was found with that Student ID"), 404
+        if s.status != "active":
+            return jsonify(error="Attendance can only be recorded while the session is active"), 409
+        if not Enrollment.query.filter_by(
+            class_id=s.class_id, user_id=student.id, active=True
+        ).first():
+            return jsonify(error="That student is not enrolled in this class"), 403
+        existing = AttendanceRecord.query.filter_by(
+            session_id=s.id, student_id=student.id
+        ).first()
+        if existing:
+            return jsonify(error="Attendance has already been recorded for this student",
+                           status=existing.status), 409
+        status = attendance_status_for(s)
+        record = AttendanceRecord(
+            session_id=s.id, student_id=student.id, status=status, source="manual",
+        )
+        db.session.add(record)
+        db.session.flush()
+        record_audit(current_user.id, "attendance_recorded_manually",
+                     f"Session {s.id}: {status} for {student.username}",
+                     class_id=s.class_id, session_id=s.id, subject_user_id=student.id)
+        db.session.commit()
+        return jsonify(ok=True, record={
+            "id": record.id, "student": student.name,
+            "student_id": student.student_id, "status": status,
+        }), 201
 
     @app.put("/api/attendance/<int:record_id>")
     @login_required
