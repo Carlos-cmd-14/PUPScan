@@ -271,7 +271,6 @@ document.addEventListener("click", event => {
 
 function renderCheckIn(token) {
   app.innerHTML = `<main class="login-page student-surface">
-    <div class="student-theme-host page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Check in to this class</h1>
@@ -281,7 +280,6 @@ function renderCheckIn(token) {
       <p class="legal-links"><button id="checkInExit" class="text-button" type="button">Go to my dashboard</button></p>
     </section>
   </main>`;
-  bindThemeToggles();
   const detail = document.querySelector("#checkInDetail");
   const action = document.querySelector("#checkInAction");
   const status = document.querySelector("#checkInStatus");
@@ -401,7 +399,6 @@ function renderLogin() {
     try { history.replaceState(null, "", "/"); } catch (error) { /* ignore */ }
   }
   app.innerHTML = `<main class="login-page">
-    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Welcome back</h1><p>Sign in to the attendance system</p>
@@ -438,7 +435,6 @@ function renderLogin() {
 
 function renderPolicyAgreement() {
   app.innerHTML = `<main class="login-page">
-    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Review our policies</h1>
@@ -509,7 +505,6 @@ function renderSignup() {
     try { history.replaceState(null, "", SIGNUP_URL); } catch (error) { /* ignore */ }
   }
   app.innerHTML = `<main class="login-page">
-    <div class="page-theme-host">${themeToggleMarkup()}</div>
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Create your account</h1><p>Sign up as a student or instructor</p>
