@@ -171,14 +171,17 @@ def mark_missing_students_absent(session):
     return created
 
 
-PULSE_SHORT_GAPS = (600, 1000, 1400)
-PULSE_LONG_GAPS = (2400, 2800, 3200)
+PULSE_SHORT_GAPS = (600, 1000, 1400, 1800)
+PULSE_LONG_GAPS = (2400, 2800, 3200, 3600)
 
 
 def pulse_pattern_for_challenge():
-    """A fresh rhythm per challenge: short, short, long, short."""
+    """A fresh rhythm per challenge: short, long, short.
+
+    Three intervals is what a phone reliably catches from a looping screen; the
+    pattern space (4 x 4 x 4) plus the attempt cap keeps guessing impractical.
+    """
     return [
-        secrets.choice(PULSE_SHORT_GAPS),
         secrets.choice(PULSE_SHORT_GAPS),
         secrets.choice(PULSE_LONG_GAPS),
         secrets.choice(PULSE_SHORT_GAPS),
