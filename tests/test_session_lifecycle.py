@@ -50,17 +50,18 @@ class SessionLifecycleTests(unittest.TestCase):
 
         start_response = self.client.post(f"/api/sessions/{session_id}/start", json={})
         self.assertEqual(start_response.status_code, 200)
-        self.assertIsNotNone(start_response.json["expires_at"])
+        self.assertTrue(start_response.json["token"])
+        self.assertEqual(start_response.json["rotation_seconds"], 20)
+        self.assertGreater(start_response.json["seconds_left"], 0)
 
         session = self.client.get("/api/sessions").json[0]
         self.assertEqual(session["status"], "active")
         self.assertIsNone(session["end_time"])
         self.assertNotIn("start_time", session)
-        self.assertNotIn("duration_minutes", session)
+        self.assertEqual(session["duration_minutes"], 60)
+        self.assertIsNotNone(session["expected_end"])
         with app.app_context():
-            qr = QRToken.query.filter_by(session_id=session_id, active=True).one()
-            self.assertGreater(qr.expires_at, datetime.utcnow())
-            self.assertLess(qr.expires_at, datetime.utcnow() + timedelta(hours=1))
+            self.assertEqual(QRToken.query.filter_by(session_id=session_id).count(), 0)
 
         end_response = self.client.post(f"/api/sessions/{session_id}/end", json={})
         self.assertEqual(end_response.status_code, 200)
@@ -68,7 +69,7 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertEqual(ended_session["status"], "ended")
         self.assertIsNotNone(ended_session["end_time"])
 
-    def test_instructor_can_rotate_the_code_explicitly(self):
+    def test_the_live_code_follows_the_window(self):
         create_response = self.client.post("/api/sessions", json={
             "class_id": self.class_id,
             "title": "Prototype attendance",
@@ -76,24 +77,18 @@ class SessionLifecycleTests(unittest.TestCase):
             "late_threshold_minutes": 15,
         })
         session_id = create_response.json["id"]
-        start_response = self.client.post(f"/api/sessions/{session_id}/start", json={})
-        old_token_hash = hashlib.sha256(start_response.json["token"].encode()).hexdigest()
+        self.client.post(f"/api/sessions/{session_id}/start", json={})
 
-        refresh_response = self.client.post(f"/api/sessions/{session_id}/qr", json={})
+        first = self.client.get(f"/api/sessions/{session_id}/qr")
+        second = self.client.get(f"/api/sessions/{session_id}/qr")
 
-        self.assertEqual(refresh_response.status_code, 200)
-        self.assertTrue(refresh_response.json["qr"].startswith("data:image/png;base64,"))
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first.json["qr"].startswith("data:image/png;base64,"))
+        self.assertEqual(first.json["token"], second.json["token"])
+        self.assertEqual(first.json["window"], second.json["window"])
         with app.app_context():
-            active_tokens = QRToken.query.filter_by(session_id=session_id, active=True).all()
-            old_token = QRToken.query.filter_by(
-                session_id=session_id,
-                token_hash=old_token_hash,
-            ).one()
-            self.assertEqual(len(active_tokens), 1)
-            self.assertFalse(old_token.active)
             self.assertEqual(
-                db.session.get(AttendanceSession, session_id).status,
-                "active",
+                db.session.get(AttendanceSession, session_id).status, "active",
             )
 
 
