@@ -4,6 +4,21 @@ let currentUser = null;
 let page = "Dashboard";
 let dashboardData = null;
 let scanner = null;
+const scanToken = (() => {
+  try {
+    return (new URLSearchParams(location.search).get("token") || "").trim();
+  } catch (error) {
+    return "";
+  }
+})();
+const CHECK_IN_MESSAGES = {
+  token_invalid: "This check-in link is not valid. Ask your instructor for a fresh QR code.",
+  token_missing: "This check-in link is missing its code. Scan the QR code again.",
+  session_ended: "This attendance session has ended, so it can no longer record attendance.",
+  session_not_started: "This attendance session has not started yet. Try again once your instructor starts it.",
+  code_expired: "This code has expired. Ask your instructor to refresh the code and scan the new one.",
+  not_enrolled: "You are not enrolled in this class, so attendance cannot be recorded for you.",
+};
 const externalScriptLoads = new Map();
 const YEAR_LEVELS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other"];
 const SUBJECT_INITIAL_IGNORED_WORDS = new Set(["a", "an", "and", "for", "in", "of", "on", "the", "to"]);
@@ -43,7 +58,13 @@ async function api(path, options = {}) {
   if (opts.method === "GET") delete opts.headers["Content-Type"];
   const response = await fetch(path, opts);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Request failed");
+  if (!response.ok) {
+    const error = new Error(data.error || "Request failed");
+    error.status = response.status;
+    error.reason = data.reason;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 
@@ -104,9 +125,103 @@ async function init() {
     renderLogin();
   } else {
     currentUser = session.user;
-    if (session.policy_accepted) renderShell();
+    if (session.policy_accepted) {
+      if (scanToken) renderCheckIn(scanToken);
+      else renderShell();
+    }
     else renderPolicyAgreement();
   }
+}
+
+function enterApp(message) {
+  if (scanToken) renderCheckIn(scanToken);
+  else renderShell();
+  if (message) toast(message, "success");
+}
+
+function renderCheckIn(token) {
+  app.innerHTML = `<main class="login-page">
+    <section class="login-card">
+      <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
+      <h1>Check in to this class</h1>
+      <p id="checkInDetail">Checking this check-in link…</p>
+      <div id="checkInAction"></div>
+      <p id="checkInStatus" class="scan-status" role="status"></p>
+      <p class="legal-links"><button id="checkInExit" class="text-button" type="button">Go to my dashboard</button></p>
+    </section>
+  </main>`;
+  const detail = document.querySelector("#checkInDetail");
+  const action = document.querySelector("#checkInAction");
+  const status = document.querySelector("#checkInStatus");
+  document.querySelector("#checkInExit").onclick = () => {
+    if (currentUser) {
+      page = "Dashboard";
+      renderShell();
+    } else {
+      renderLogin();
+    }
+  };
+  if (!currentUser || currentUser.role !== "Student") {
+    detail.textContent = currentUser
+      ? `You are signed in as ${currentUser.role}. This link records attendance for students.`
+      : "Sign in with your student account to use this check-in link.";
+    return;
+  }
+  const loadStatus = async () => {
+    let info;
+    try {
+      info = await api(`/api/attendance/check-in?token=${encodeURIComponent(token)}`, { method: "GET" });
+    } catch (error) {
+      detail.textContent = "This check-in link could not be checked.";
+      status.textContent = error.message;
+      action.innerHTML = `<button id="retryCheckIn" class="primary" type="button">Try again</button>`;
+      document.querySelector("#retryCheckIn").onclick = loadStatus;
+      return;
+    }
+    const info2 = info.session;
+    const sessionText = info2 ? `${info2.title} · ${info2.class} · ${info2.section}` : "";
+    detail.textContent = sessionText;
+    if (info.state === "open") {
+      action.innerHTML = `<button id="checkInButton" class="primary" type="button">Check in to this class</button>`;
+      document.querySelector("#checkInButton").onclick = checkIn;
+      return;
+    }
+    if (info.state === "already_recorded") {
+      status.textContent = `You are already checked in for this session. Recorded status: ${info.record_status}.`;
+      return;
+    }
+    status.textContent = CHECK_IN_MESSAGES[info.state]
+      || "This check-in link cannot be used right now. Ask your instructor.";
+  };
+  const checkIn = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    status.textContent = "Checking your location…";
+    const { position, error: locationError } = await getAttendanceLocation();
+    try {
+      const result = await api("/api/attendance/scan", {
+        method: "POST",
+        body: JSON.stringify({ token, location: position }),
+      });
+      button.remove();
+      status.textContent = result.status === "Pending review"
+        ? `Attendance submitted for instructor review (location ${result.location_result}).`
+        : `Attendance recorded: ${result.status}.`;
+      if (locationError) status.textContent += ` ${locationError}`;
+    } catch (error) {
+      if (error.reason === "already_recorded") {
+        button.remove();
+        status.textContent = `You are already checked in for this session. Recorded status: ${error.data && error.data.status ? error.data.status : "recorded"}.`;
+      } else if (CHECK_IN_MESSAGES[error.reason]) {
+        button.remove();
+        status.textContent = CHECK_IN_MESSAGES[error.reason];
+      } else {
+        button.disabled = false;
+        status.textContent = error.message;
+      }
+    }
+  };
+  loadStatus();
 }
 
 function renderLogin() {
@@ -136,8 +251,7 @@ function renderLogin() {
       currentUser = data.user;
       page = "Dashboard";
       if (data.policy_accepted) {
-        renderShell();
-        toast("Signed in successfully", "success");
+        enterApp("Signed in successfully");
       } else {
         renderPolicyAgreement();
       }
@@ -169,8 +283,7 @@ function renderPolicyAgreement() {
         method: "POST",
         body: JSON.stringify({ agree_to_policy: agreeToPolicy }),
       });
-      renderShell();
-      toast("Agreement saved. Welcome to PUPScan.", "success");
+      enterApp("Agreement saved. Welcome to PUPScan.");
     } catch (error) {
       toast(error.message);
     }
@@ -237,8 +350,7 @@ function renderSignup() {
       currentUser=result.user;
       page="Dashboard";
       if (result.policy_accepted) {
-        renderShell();
-        toast("Account created. Welcome to PUPScan.", "success");
+        enterApp("Account created. Welcome to PUPScan.");
       } else {
         renderPolicyAgreement();
       }
@@ -942,38 +1054,40 @@ async function renderSessions(main, liveOnly=false) {
   document.querySelectorAll("[data-start]").forEach(b=>b.onclick=async()=>{
     const s=sessions.find(x=>x.id===Number(b.dataset.start));
     if(!confirm(`Start "${s.title}" now? The QR token will become active immediately.`))return;
-    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data.qr);}catch(e){toast(e.message);}
+    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
   });
   document.querySelectorAll("[data-monitor]").forEach(b=>b.onclick=()=>renderLiveMonitor(main,Number(b.dataset.monitor)));
-  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session?"))return;try{await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});toast("Session ended", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
+  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});toast(result.absent_recorded?`Session ended. ${result.absent_recorded} student${result.absent_recorded===1?"":"s"} marked absent.`:"Session ended", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
-async function renderLiveMonitor(main, sessionId, qrData) {
+async function renderLiveMonitor(main, sessionId, qrPayload) {
   let sessions=await api("/api/sessions",{method:"GET"});
   let s=sessions.find(x=>x.id===sessionId);
-  let qrError="";
-  if(!qrData&&s.status==="active"){
-    try {
-      const data=await api(`/api/sessions/${sessionId}/qr`,{method:"POST",body:"{}"});
-      qrData=data.qr;
-    } catch(error) {
-      qrError=error.message;
-    }
-  }
+  const qrImage=qrPayload&&qrPayload.qr?qrPayload.qr:"";
   const selectedRecordIds = new Set();
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
-    <div id="sessionQrContainer">${qrData?`<img class="session-qr" src="${qrData}" alt="Session QR code">`:`<p class="muted">${esc(qrError||"QR code is available only while the session is active.")}</p>`}</div>
-    ${s.status==="active"&&!qrData?'<button id="retrySessionQr" class="secondary" type="button">Retry QR code</button>':""}
+    <div id="sessionQrContainer">${qrImage?`<img class="session-qr" src="${qrImage}" alt="Session QR code">`:`<p class="muted">${s.status==="active"?"No code is on screen yet. Create one when you are ready to show it.":"QR code is available only while the session is active."}</p>`}</div>
+    ${s.status==="active"?'<p id="sessionQrExpiry" class="muted"></p><button id="refreshSessionQr" class="secondary" type="button">Create a new code</button>':""}
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
     <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
       <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
       <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds)}</div></section></div>
+    <section class="panel"><h2>Record attendance manually</h2><p class="muted">Use this when a student cannot scan the code.</p>
+      <div class="form-grid"><label>Student<select id="manualStudent"><option value="">Loading students…</option></select></label></div>
+      <div class="session-actions"><button id="manualRecord" class="primary" type="button" disabled>Record attendance</button></div></section>
     <section class="panel pulse-panel"><h2>Light pulse synchronization</h2><p class="muted">Screen illumination only; this does not mark attendance. Avoid using if you are sensitive to flashing lights.</p>
       <div class="form-grid"><label>Pattern<select id="pulsePattern"><option value="single">Single</option><option value="double">Double</option><option value="wave">Wave</option></select></label><label>Frequency (Hz)<input id="pulseFrequency" type="number" min="0.2" max="2" step="0.1" value="1"></label><label>Flash duration (ms)<input id="pulseDuration" type="number" min="50" max="400" value="200"></label><label>Pulse count<input id="pulseCount" type="number" min="1" max="20" value="3"></label></div>
       <div class="session-actions"><button id="startPulse" class="primary">Start synchronization</button><button id="stopPulse" class="secondary">Stop</button></div><p id="pulseStatus" class="muted">Disconnected</p></section>`;
-  const retryQrButton=document.querySelector("#retrySessionQr");
-  if(retryQrButton)retryQrButton.onclick=async()=>{
-    retryQrButton.disabled=true;
+  const qrExpiryNote=document.querySelector("#sessionQrExpiry");
+  function showQrExpiry(expiresAt) {
+    if(!qrExpiryNote)return;
+    qrExpiryNote.textContent=expiresAt?`This code expires at ${new Date(expiresAt).toLocaleTimeString()}.`:"";
+  }
+  showQrExpiry(qrPayload&&qrPayload.expires_at);
+  const refreshQrButton=document.querySelector("#refreshSessionQr");
+  if(refreshQrButton)refreshQrButton.onclick=async()=>{
+    if(!confirm("Create a new code? The code currently on screen stops working."))return;
+    refreshQrButton.disabled=true;
     try {
       const data=await api(`/api/sessions/${sessionId}/qr`,{method:"POST",body:"{}"});
       const image=document.createElement("img");
@@ -981,13 +1095,45 @@ async function renderLiveMonitor(main, sessionId, qrData) {
       image.alt="Session QR code";
       image.src=data.qr;
       document.querySelector("#sessionQrContainer").replaceChildren(image);
-      retryQrButton.remove();
+      showQrExpiry(data.expires_at);
+      toast("New code created", "success");
     } catch(error) {
-      retryQrButton.disabled=false;
       toast(error.message);
+    } finally {
+      refreshQrButton.disabled=false;
     }
   };
-  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session?")){await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast("Session ended", "success");navigate("Attendance Sessions");}};
+  const manualStudentSelect=document.querySelector("#manualStudent");
+  const manualRecordButton=document.querySelector("#manualRecord");
+  api(`/api/classes/${s.class_id}/students`,{method:"GET"}).then(students=>{
+    if(!manualStudentSelect)return;
+    manualStudentSelect.innerHTML=['<option value="">Select student</option>'].concat(
+      students.map(st=>`<option value="${st.id}">${esc(st.name)} · ${esc(st.student_id||"No student ID")}</option>`)
+    ).join("");
+    manualRecordButton.disabled=students.length===0;
+    if(!students.length)manualStudentSelect.innerHTML='<option value="">No enrolled students</option>';
+  }).catch(error=>{
+    if(manualStudentSelect)manualStudentSelect.innerHTML='<option value="">Students could not be loaded</option>';
+    if(manualRecordButton)manualRecordButton.disabled=true;
+  });
+  if(manualRecordButton)manualRecordButton.onclick=async()=>{
+    const userId=manualStudentSelect.value;
+    if(!userId)return toast("Select a student first");
+    manualRecordButton.disabled=true;
+    try {
+      const result=await api(`/api/sessions/${sessionId}/attendance`,{method:"POST",body:JSON.stringify({user_id:Number(userId)})});
+      toast(`Attendance recorded: ${result.record.status}`, "success");
+      const fresh=await api("/api/sessions",{method:"GET"});
+      const item=fresh.find(x=>x.id===sessionId);
+      setLiveRecords(item.records);
+      manualStudentSelect.value="";
+    } catch(error) {
+      toast(error.message);
+    } finally {
+      manualRecordButton.disabled=false;
+    }
+  };
+  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});toast(result.absent_recorded?`Session ended. ${result.absent_recorded} student${result.absent_recorded===1?"":"s"} marked absent.`:"Session ended", "success");navigate("Attendance Sessions");}};
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");
   const selectionCount=document.querySelector("#bulkSelectionCount");
