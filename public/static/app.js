@@ -1269,10 +1269,11 @@ function sortLiveRecords(records) {
   });
 }
 
-function liveRecordsMarkup(records, selectedIds = new Set()) {
+function liveRecordsMarkup(records, selectedIds = new Set(), options = {}) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
+  const selectable = options.selectable !== false;
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
-  return `<div class="table-wrap records-scroll"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
+  return `<div class="table-wrap records-scroll"><table><thead><tr>${selectable ? "<th>Select</th>" : ""}<th>Student</th><th>Status</th><th>Location</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
     ${sortLiveRecords(records).map(r => {
       const location = r.location;
       const distance = location && location.distance_meters != null
@@ -1280,12 +1281,17 @@ function liveRecordsMarkup(records, selectedIds = new Set()) {
       const selection = r.status === "Pending review"
         ? `<input class="review-select" type="checkbox" data-review-select="${r.id}" aria-label="Select ${esc(r.student)} for batch approval" ${selectedIds.has(r.id) ? "checked" : ""}>`
         : "—";
-      const actions = r.status === "Pending review"
+      const actions = r.status === "Pending review" && selectable
         ? `<div class="session-actions"><button class="primary" data-review="allow" data-record="${r.id}">Allow</button><button class="danger" data-review="deny" data-record="${r.id}">Deny</button></div>`
         : location && location.decision ? esc(location.decision === "allow" ? "Allowed" : "Denied") : "Not reviewed";
       const pulseLabels = { verified: "Confirmed", unverified: "Not confirmed", invalid: "Invalid", awaiting: "Waiting" };
       const pulse = r.pulse ? (pulseLabels[r.pulse.result] || r.pulse.result) : "Not used";
-      return `<tr data-record-row="${r.id}"><td>${selection}</td><td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${esc(location ? resultLabels[location.result] || location.result : "Not available")}</td><td>${esc(distance)}</td><td>${esc(pulse)}</td><td>${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+      // The distance sits under the location rather than in a column of its
+      // own: eight columns did not fit, and a clipped column reads as a bug.
+      const locationLabel = location ? resultLabels[location.result] || location.result : "Not available";
+      // Only add the second line when it says something the first did not.
+      const locationCell = `<span class="cell-strong">${esc(locationLabel)}</span>${distance !== locationLabel ? `<span class="cell-sub">${esc(distance)}</span>` : ""}`;
+      return `<tr data-record-row="${r.id}">${selectable ? `<td>${selection}</td>` : ""}<td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${locationCell}</td><td class="cell-nowrap">${esc(pulse)}</td><td class="cell-nowrap">${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
     }).join("")}</tbody></table></div>`;
 }
 
@@ -1777,10 +1783,10 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   main.innerHTML=`<div class="monitor-grid"><section class="panel"><div class="panel-head"><h2>${esc(s.title)}: Live attendance</h2><span class="chip green">${esc(s.status)}</span></div>
     <div id="sessionQrContainer">${qrImage?`<img class="session-qr" id="sessionQrImage" src="${qrImage}" alt="Session QR code">`:`<p class="muted" id="sessionQrPlaceholder">${s.status==="active"?"Loading the live code…":"QR code is available only while the session is active."}</p>`}</div>
     ${s.status==="active"?'<p id="sessionQrCountdown" class="session-qr-countdown" role="status"></p><p class="muted session-qr-note">The code changes every 20 seconds. Students scan it straight from this screen.</p>':""}
-    <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
-    <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
-      <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
-      <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds)}</div></section>
+    <div class="session-actions">${s.status === "active" ? '<button id="endMonitor" class="danger">End session</button>' : ""}</div></section>
+    <section class="panel records-panel"><h2>Live records</h2><p class="muted">${s.status === "active" ? "Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually." : "This session has ended, so the records are read only. Reopen it to review a scan."}</p>
+      ${s.status === "active" ? `<div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>` : ""}
+      <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds, { selectable: s.status === "active" })}</div></section>
     <section class="panel register-panel"><div class="panel-head"><h2>Class register</h2><span class="chip">${esc(s.class)} · ${esc(s.section)}</span></div>
       <p class="muted register-note">Every enrolled student, by surname. A dot marks a student with no record yet.</p>
       <div id="classRegister"><p class="muted">Loading the register…</p></div></section></div>
@@ -1793,6 +1799,19 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Press Flash the screen when you are ready."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
   if (s.status === "active") startQrRotation(sessionId);
   loadClassRegister(s.class_id, s.records);
+  // A table that runs past the panel edge needs to say so, or it reads as
+  // broken rather than scrollable.
+  const recordsWrap = document.querySelector("#liveRecords .records-scroll");
+  if (recordsWrap && recordsWrap.scrollWidth > recordsWrap.clientWidth + 4) {
+    recordsWrap.classList.add("records-scroll-fade");
+    if (!document.querySelector("#liveRecordsHint")) {
+      const hint = document.createElement("p");
+      hint.id = "liveRecordsHint";
+      hint.className = "records-scroll-hint";
+      hint.textContent = "Scroll sideways for the remaining columns.";
+      recordsWrap.insertAdjacentElement("afterend", hint);
+    }
+  }
   const manualStudentSelect=document.querySelector("#manualStudent");
   const manualRecordButton=document.querySelector("#manualRecord");
   api(`/api/classes/${s.class_id}/students`,{method:"GET"}).then(students=>{
@@ -1823,7 +1842,8 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       manualRecordButton.disabled=false;
     }
   };
-  document.querySelector("#endMonitor").onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});navigate("Attendance Sessions");}};
+  const endMonitorButton=document.querySelector("#endMonitor");
+  if(endMonitorButton) endMonitorButton.onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});navigate("Attendance Sessions");}};
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");
   const selectionCount=document.querySelector("#bulkSelectionCount");
@@ -1835,8 +1855,8 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       if (!pendingIds.has(id)) selectedRecordIds.delete(id);
     }
     liveRecords.innerHTML=liveRecordsMarkup(records,selectedRecordIds);
-    selectionCount.textContent=`${selectedRecordIds.size} selected`;
-    allowSelectedButton.disabled=selectedRecordIds.size===0;
+    if(selectionCount) selectionCount.textContent=`${selectedRecordIds.size} selected`;
+    if(allowSelectedButton) allowSelectedButton.disabled=selectedRecordIds.size===0;
   }
   liveRecords.addEventListener("change",event=>{
     const checkbox=event.target.closest("[data-review-select]");
@@ -1844,8 +1864,8 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     const recordId=Number(checkbox.dataset.reviewSelect);
     if(checkbox.checked)selectedRecordIds.add(recordId);
     else selectedRecordIds.delete(recordId);
-    selectionCount.textContent=`${selectedRecordIds.size} selected`;
-    allowSelectedButton.disabled=selectedRecordIds.size===0;
+    if(selectionCount) selectionCount.textContent=`${selectedRecordIds.size} selected`;
+    if(allowSelectedButton) allowSelectedButton.disabled=selectedRecordIds.size===0;
   });
   liveRecords.onclick=async event=>{
     const button=event.target.closest("[data-review]");
@@ -1862,7 +1882,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       toast(`Attendance ${decision==="allow"?"approved":"denied"}`, decision === "allow" ? "success" : "info");
     } catch(e) { button.disabled=false; toast(e.message); }
   };
-  allowSelectedButton.onclick=async()=>{
+  if (allowSelectedButton) allowSelectedButton.onclick=async()=>{
     const recordIds=[...selectedRecordIds];
     if(!recordIds.length)return;
     if(!confirm(`Allow ${recordIds.length} selected attendance record${recordIds.length===1?"":"s"}?`))return;
