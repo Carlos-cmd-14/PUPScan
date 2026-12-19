@@ -1324,7 +1324,7 @@ function getAttendanceLocation() {
 }
 
 const PULSE_CAPTURE_MS = 30000;
-const PULSE_EARLY_EXIT_INTERVALS = 3;
+const PULSE_EARLY_EXIT_INTERVALS = 6;
 const PULSE_LOOP_PAUSE_MS = 1500;
 
 // Watches an already-open camera for the instructor's rhythm. Used by the link
