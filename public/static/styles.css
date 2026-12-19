@@ -644,3 +644,42 @@ dialog[open]{animation:dialog-in .18s var(--ease-standard) both}
   .primary:active:not(:disabled),.secondary:active:not(:disabled),.danger:active:not(:disabled),.nav-item:active:not(:disabled){transform:none}
   .subject-card:hover{box-shadow:0 3px 12px rgba(30,35,45,.04)}
 }
+
+/* ---------------------------------------------------------------------------
+   The bottom bar, phone only. Five slots: two destinations, one action, one
+   destination, More. The action is the only filled shape in the bar, which is
+   what makes it read as the primary action rather than a fifth tab. The active
+   state is carried three ways so colour is never the only signal: colour,
+   weight, and a 3px marker above the icon.
+   --------------------------------------------------------------------------- */
+.tabbar{display:none}
+@media(max-width:680px){
+  .tabbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));align-items:end;position:fixed;left:0;right:0;bottom:0;z-index:40;padding:6px 4px calc(6px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);box-shadow:0 -8px 24px rgba(30,35,45,.06)}
+  [data-theme="dark"] .tabbar{box-shadow:0 -8px 24px rgba(0,0,0,.42)}
+  .tab-item,.tab-action{position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;min-height:52px;padding:4px 2px 2px;border:0;background:transparent;color:var(--muted);font-size:10px;font-weight:600;line-height:1.2}
+  .tab-icon{display:grid;place-items:center;width:26px;height:26px;color:inherit}
+  .tab-label{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tab-item.active{color:var(--burgundy);font-weight:800}
+  .tab-item.active::before{content:"";position:absolute;top:0;left:50%;transform:translateX(-50%);width:18px;height:3px;border-radius:0 0 3px 3px;background:var(--burgundy)}
+  .tab-action{margin-top:-16px}
+  .tab-action-disc{display:grid;place-items:center;width:52px;height:52px;border-radius:50%;background:var(--burgundy);color:#fff;box-shadow:0 6px 16px rgba(140,29,64,.32)}
+  .tab-action .tab-label{color:var(--muted);font-weight:700}
+  .tab-action:active .tab-action-disc{transform:scale(.97)}
+  .app-shell .main-content{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+}
+
+/* More: a sheet, because navigation does not belong in an account menu. */
+.more-scrim{position:fixed;inset:0;z-index:50;background:rgba(20,10,14,.42);backdrop-filter:blur(2px);animation:more-scrim-in .18s var(--ease-standard) both}
+.more-sheet{position:fixed;left:0;right:0;bottom:0;z-index:60;padding:16px 14px calc(14px + env(safe-area-inset-bottom));border-radius:18px 18px 0 0;background:var(--card);color:var(--ink);box-shadow:0 -12px 40px rgba(20,10,14,.28);animation:more-sheet-in .2s var(--ease-standard) both}
+.more-sheet h2{margin:0 0 10px;color:var(--muted);font-size:var(--text-12);font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+.more-list{display:grid;gap:2px;margin-bottom:12px}
+.more-item{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:0 10px;border:0;border-radius:var(--radius-12);background:transparent;color:var(--ink);font-size:var(--text-15);font-weight:600;text-align:left}
+.more-item:hover,.more-item:focus-visible{background:var(--burgundy-soft);color:var(--burgundy)}
+.more-icon{display:grid;place-items:center;width:22px;height:22px;color:var(--muted)}
+.more-close{width:100%}
+@keyframes more-scrim-in{from{opacity:0}to{opacity:1}}
+@keyframes more-sheet-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){
+  .more-scrim,.more-sheet{animation:none}
+  .tab-action:active .tab-action-disc{transform:none}
+}
