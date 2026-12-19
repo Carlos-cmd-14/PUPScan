@@ -171,8 +171,8 @@ def mark_missing_students_absent(session):
     return created
 
 
-PULSE_SHORT_GAPS = (600, 750, 900)
-PULSE_LONG_GAPS = (1500, 1800, 2100)
+PULSE_SHORT_GAPS = (600, 1000, 1400)
+PULSE_LONG_GAPS = (2400, 2800, 3200)
 
 
 def pulse_pattern_for_challenge():
@@ -406,8 +406,9 @@ def create_app():
         QR_TOKEN_TTL_MINUTES=int(os.environ.get("PUPSCAN_QR_TOKEN_TTL_MINUTES", "15")),
         PULSE_CHALLENGE_TTL_SECONDS=int(os.environ.get("PUPSCAN_PULSE_CHALLENGE_TTL_SECONDS", "180")),
         PULSE_FLASH_MS=int(os.environ.get("PUPSCAN_PULSE_FLASH_MS", "350")),
-        PULSE_TOLERANCE_MS=int(os.environ.get("PUPSCAN_PULSE_TOLERANCE_MS", "90")),
+        PULSE_TOLERANCE_MS=int(os.environ.get("PUPSCAN_PULSE_TOLERANCE_MS", "180")),
         PULSE_MIN_INTERVALS=int(os.environ.get("PUPSCAN_PULSE_MIN_INTERVALS", "3")),
+        PULSE_MAX_ATTEMPTS=int(os.environ.get("PUPSCAN_PULSE_MAX_ATTEMPTS", "5")),
         PUBLIC_BASE_URL=os.environ.get("PUPSCAN_PUBLIC_BASE_URL", "").strip().rstrip("/"),
     )
     if not 1 <= app.config["QR_TOKEN_TTL_MINUTES"] <= 1440:
@@ -1291,6 +1292,16 @@ def create_app():
         if record.pulse is not None and record.pulse.result == "verified":
             return jsonify(result="verified", reason=record.pulse.reason,
                            status=record.status), 200
+        attempts = db.session.query(AuditLog).join(
+            AuditLogScope, AuditLogScope.audit_log_id == AuditLog.id
+        ).filter(
+            AuditLog.action == "attendance_pulse_reported",
+            AuditLogScope.session_id == s.id,
+            AuditLogScope.subject_user_id == current_user.id,
+        ).count()
+        if attempts >= app.config["PULSE_MAX_ATTEMPTS"]:
+            return jsonify(error="Too many camera attempts for this check-in. Your instructor will review it.",
+                           reason="too-many-attempts"), 429
 
         reported = d.get("intervals")
         intervals = []
