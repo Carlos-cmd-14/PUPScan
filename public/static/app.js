@@ -635,7 +635,7 @@ const TABBAR = {
     left: ["Dashboard", "Students"],
     right: ["Classes"],
     action: { icon: "plus", label: "Create", sheet: [["Add student", "Students"], ["Add instructor", "Instructors"], ["Create class", "Classes"]] },
-    more: ["Instructors", "Monitoring", "Reports", "Activity Log"],
+    more: ["Instructors", "Monitoring", "Reports", "Feedback", "Activity Log"],
   },
   Instructor: {
     left: ["Dashboard", "My Classes"],
@@ -731,7 +731,7 @@ function bindTabbar() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log"],
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Feedback", "Activity Log"],
   Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
   Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
 };
@@ -2848,7 +2848,7 @@ function feedbackAverage(value) {
 
 function feedbackRatingChip(rating) {
   const tone = rating >= 4 ? "green" : rating === 3 ? "amber" : "red";
-  return `<span class="chip ${tone}">${esc(rating)} / 5</span>`;
+  return `<span class="chip ${tone}">${esc(rating)}\u00A0/\u00A05</span>`;
 }
 
 // The read side of feedback: an instructor reads the classes they teach, an
