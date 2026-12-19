@@ -480,6 +480,11 @@ def create_app():
     def logo():
         return send_from_directory(os.path.join(app.root_path, "public"), "image.png")
 
+    @app.get("/favicon.ico")
+    def favicon():
+        return send_from_directory(os.path.join(app.root_path, "public"), "favicon.ico",
+                                   mimetype="image/vnd.microsoft.icon")
+
     @app.get("/api/profile")
     @login_required
     def get_profile():
