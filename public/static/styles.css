@@ -145,7 +145,12 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .report-counts strong{font-size:var(--font-lg)}
 @media(max-width:900px){.scanner-grid,.report-grid{grid-template-columns:1fr}.scanner-intro{grid-template-columns:1fr}}
 @media(max-width:680px){.scanner-viewport{min-height:260px;padding:10px}.scanner-frame{min-height:230px}.camera-panel{padding:14px}.camera-panel-head{align-items:flex-start;flex-direction:column}.report-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.bulk-review{align-items:flex-start;flex-direction:column}}
-html,body{max-width:100%;overflow-x:hidden}
+/* overflow-x:hidden on body makes body a scroll container, which silently
+   breaks position:sticky for every descendant (the sidebar stopped sticking
+   and rode up with the page). clip cuts the same horizontal overflow without
+   creating a scroll container, so the sidebar keeps its viewport pin. */
+html{max-width:100%;overflow-x:hidden}
+body{max-width:100%;overflow-x:clip}
 #app,.app-shell,.workspace,.main-content{min-width:0;max-width:100%}
 @media(max-width:680px){
   .app-shell,.workspace,.topbar,.main-content{width:100%;min-width:0}
@@ -391,7 +396,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* The theme switch is a setting, so it lives with the other account-level
    items at the bottom of the sidebar. The sidebar scrolls instead of letting
    the bottom block collide with the navigation on a short window. */
-.sidebar{display:flex;flex-direction:column;overflow-y:auto}
+.sidebar{display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
 .sidebar nav{flex:0 0 auto}
 .sidebar-legal{margin-top:auto;flex:0 0 auto}
 .sidebar-theme{margin-top:4px;padding-top:6px;border-top:1px solid var(--row-line)}
@@ -525,3 +530,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .records-scroll table{border-collapse:separate;border-spacing:0}
 .records-scroll thead th{position:sticky;top:0;z-index:2;background:var(--card-2);box-shadow:inset 0 -1px 0 var(--row-line)}
 [data-theme="dark"] .records-scroll thead th{background:var(--card-2)}
+
+/* Live records: readable columns, and a visible sign when the table runs past
+   the panel edge rather than a silent cut. */
+.records-scroll .cell-strong{display:block;color:var(--ink)}
+.records-scroll .cell-sub{display:block;margin-top:2px;font-size:var(--text-11);color:var(--muted);white-space:nowrap}
+.records-scroll .cell-nowrap{white-space:nowrap}
+.records-scroll{position:relative}
+.records-scroll-fade{background-image:linear-gradient(to left,rgba(0,0,0,.06),rgba(0,0,0,0) 24px);background-repeat:no-repeat;background-position:right 0;background-attachment:local}
+.records-scroll-hint{margin:6px 0 0;font-size:var(--text-11);color:var(--muted)}
+
+.records-panel{grid-column:1/-1}
