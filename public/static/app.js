@@ -1170,7 +1170,7 @@ function classRegisterMarkup(roster, records) {
       <td class="register-mark-col">${record ? "" : `<span class="register-gap" aria-hidden="true"></span>`}</td>
       <td class="register-name-col"><span class="register-name">${esc(person.name)}</span><span class="register-sub">${esc(person.student_id || "No student ID")}</span></td>
       <td class="register-status-col"><span class="register-pill register-pill-${kind}">${esc(status)}</span></td>
-      <td class="register-time-col">${record && record.recorded_at ? esc(notifTimeLabel(record.recorded_at)) : "—"}</td>
+      <td class="register-time-col">${record && record.recorded_at && (record.status === "Present" || record.status === "Late") ? esc(notifTimeLabel(record.recorded_at)) : "—"}</td>
     </tr>`;
   }).join("");
   return `<div class="register-summary">${checkedIn} of ${roster.length} checked in</div>
