@@ -18,9 +18,16 @@
       <script>
         (function () {
           var button = document.getElementById("legalBack");
+          // Where the reader came from, in order of certainty: the page that
+          // sent them (a new tab has no history of its own), then real history
+          // in this tab, then the app itself as a last resort.
+          var params = new URLSearchParams(location.search);
+          var from = params.get("from");
           var cameFromThisSite = document.referrer && document.referrer.indexOf(location.origin) === 0;
           button.addEventListener("click", function () {
-            if (cameFromThisSite && history.length > 1) history.back();
+            if (from === "signup") location.assign("/?signup=1");
+            else if (from === "login" || from === "app") location.assign("/");
+            else if (cameFromThisSite && history.length > 1) history.back();
             else location.assign("/");
           });
         })();
