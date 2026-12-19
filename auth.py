@@ -104,6 +104,7 @@ def signup():
         student_id=student_id if role == "Student" else None,
     )
     user.set_password(password)
+    apply_name_split(user)
     db.session.add(user)
     db.session.flush()
     db.session.add(LegalConsent(
