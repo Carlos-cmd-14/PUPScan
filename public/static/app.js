@@ -907,8 +907,18 @@ let avatarMenuOpen = false;
 let avatarMenuDocBound = false;
 
 function avatarMenuMarkup() {
+  // The theme switch and the two legal pages live here on phones, because the
+  // hamburger is gone there and the account menu is the only place left for
+  // account-level settings. On desktop they stay in the sidebar and this block
+  // is hidden by CSS, so nothing appears twice.
   return `<div class="avatar-menu-head"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div>
     <button type="button" class="avatar-menu-item" role="menuitem" data-avatar-action="profile">Edit Profile</button>
+    <div class="avatar-menu-phone">
+      <div class="avatar-menu-divider" role="separator"></div>
+      <div class="avatar-menu-theme"><span>Appearance</span>${themeToggleMarkup()}</div>
+      <a class="avatar-menu-item avatar-menu-link" role="menuitem" href="/data-policy?from=app">Data Policy</a>
+      <a class="avatar-menu-item avatar-menu-link" role="menuitem" href="/terms?from=app">Terms and Conditions</a>
+    </div>
     <div class="avatar-menu-divider" role="separator"></div>
     <button type="button" class="avatar-menu-item avatar-menu-quiet" role="menuitem" data-avatar-action="logout">Logout</button>`;
 }
@@ -920,6 +930,7 @@ function openAvatarMenu() {
   avatarMenuOpen = true;
   menu.innerHTML = avatarMenuMarkup();
   menu.hidden = false;
+  bindThemeToggles();
   button.setAttribute("aria-expanded", "true");
   menu.querySelectorAll("[data-avatar-action]").forEach(item => {
     item.onclick = () => {
