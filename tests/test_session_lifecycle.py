@@ -1,7 +1,7 @@
 import hashlib
 import os
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta
 
 os.environ["DATABASE_URL"] = "sqlite://"
 
@@ -50,7 +50,7 @@ class SessionLifecycleTests(unittest.TestCase):
 
         start_response = self.client.post(f"/api/sessions/{session_id}/start", json={})
         self.assertEqual(start_response.status_code, 200)
-        self.assertIsNone(start_response.json["expires_at"])
+        self.assertIsNotNone(start_response.json["expires_at"])
 
         session = self.client.get("/api/sessions").json[0]
         self.assertEqual(session["status"], "active")
@@ -59,7 +59,8 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertNotIn("duration_minutes", session)
         with app.app_context():
             qr = QRToken.query.filter_by(session_id=session_id, active=True).one()
-            self.assertEqual(qr.expires_at.year, 9999)
+            self.assertGreater(qr.expires_at, datetime.utcnow())
+            self.assertLess(qr.expires_at, datetime.utcnow() + timedelta(hours=1))
 
         end_response = self.client.post(f"/api/sessions/{session_id}/end", json={})
         self.assertEqual(end_response.status_code, 200)
@@ -67,7 +68,7 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertEqual(ended_session["status"], "ended")
         self.assertIsNotNone(ended_session["end_time"])
 
-    def test_active_session_can_generate_a_new_qr_for_reopened_monitor(self):
+    def test_instructor_can_rotate_the_code_explicitly(self):
         create_response = self.client.post("/api/sessions", json={
             "class_id": self.class_id,
             "title": "Prototype attendance",
