@@ -517,3 +517,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .list-empty strong{font-size:13px;color:var(--ink)}
 .list-empty span{font-size:12px;color:var(--muted)}
 .list-empty .text-button{padding:0;font-size:12px}
+
+/* The live records table keeps its header while the body scrolls, so a long
+   roster does not lose the column meanings. border-collapse must be separate
+   or the sticky header's own borders disappear. */
+.records-scroll{max-height:min(62vh,540px);overflow:auto}
+.records-scroll table{border-collapse:separate;border-spacing:0}
+.records-scroll thead th{position:sticky;top:0;z-index:2;background:var(--card-2);box-shadow:inset 0 -1px 0 var(--row-line)}
+[data-theme="dark"] .records-scroll thead th{background:var(--card-2)}
