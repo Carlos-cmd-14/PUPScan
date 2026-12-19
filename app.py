@@ -22,6 +22,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from models import (
     db, User, Class, Enrollment, AttendanceSession, QRToken, AttendanceRecord,
+    split_full_name, apply_name_split,
     AttendanceLocationCheck, AttendanceCorrection, PulseSession, PulseEvent, Feedback,
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
@@ -60,6 +61,51 @@ def infer_year_level(section):
 
 def class_year_level(class_):
     return class_.year_level or infer_year_level(class_.section)
+
+
+def name_sort_key(user):
+    """Sort by the confirmed surname, falling back to the full name string."""
+    if user.name_split_uncertain or not user.surname:
+        return (" ".join(str(user.name or "").split())).casefold()
+    return user.surname.casefold()
+
+
+def ensure_user_name_columns():
+    if not inspect(db.engine).has_table("user"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("user")}
+    table_name = db.engine.dialect.identifier_preparer.quote("user")
+    statements = []
+    if "surname" not in columns:
+        statements.append("ADD COLUMN surname VARCHAR(80)")
+    if "given_name" not in columns:
+        statements.append("ADD COLUMN given_name VARCHAR(80)")
+    if "name_split_uncertain" not in columns:
+        statements.append("ADD COLUMN name_split_uncertain BOOLEAN NOT NULL DEFAULT false")
+    if not statements:
+        return
+    with db.engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(f"ALTER TABLE {table_name} {statement}"))
+
+
+def backfill_user_names():
+    """Fill surname and given name once, and report what was uncertain."""
+    rows = User.query.filter(
+        or_(User.surname.is_(None), User.surname == "", User.given_name.is_(None))
+    ).all()
+    flagged = []
+    for user in rows:
+        surname, given, uncertain = split_full_name(user.name)
+        user.surname = surname
+        user.given_name = given
+        user.name_split_uncertain = uncertain
+        if uncertain:
+            flagged.append({"id": user.id, "name": user.name,
+                            "surname": surname, "given_name": given})
+    if rows:
+        db.session.commit()
+    return {"backfilled": len(rows), "flagged": len(flagged), "samples": flagged[:40]}
 
 
 def ensure_class_year_level_column():
@@ -689,6 +735,9 @@ def create_app():
         return jsonify(
             id=current_user.id,
             name=current_user.name,
+            surname=current_user.surname,
+            given_name=current_user.given_name,
+            name_split_uncertain=bool(current_user.name_split_uncertain),
             username=current_user.username,
             role=current_user.role,
             profile_picture_url="/api/profile/photo" if profile and profile.photo_data else None,
@@ -735,6 +784,30 @@ def create_app():
         )
         db.session.commit()
         return jsonify(ok=True, username=current_user.username)
+
+    @app.put("/api/profile/name")
+    @login_required
+    def update_profile_name():
+        data = request.get_json(silent=True) or {}
+        surname = " ".join(str(data.get("surname", "")).split())
+        given_name = " ".join(str(data.get("given_name", "")).split())
+        if not surname or not given_name:
+            return jsonify(error="Enter both a surname and a given name"), 400
+        if len(surname) > 80 or len(given_name) > 80:
+            return jsonify(error="Surname and given name must be 80 characters or fewer"), 400
+        current_user.surname = surname
+        current_user.given_name = given_name
+        current_user.name = f"{given_name} {surname}"
+        current_user.name_split_uncertain = False
+        record_audit(current_user.id, "profile_name_updated",
+                     f"Name set to {current_user.name}", subject_user_id=current_user.id)
+        db.session.commit()
+        return jsonify(ok=True, name=current_user.name, surname=surname, given_name=given_name)
+
+    @app.get("/api/users/name-split-report")
+    @roles_required("Administrator")
+    def name_split_report():
+        return jsonify(backfill_user_names())
 
     @app.get("/api/profile/photo")
     @login_required
@@ -1384,8 +1457,12 @@ def create_app():
             if not enrolled:
                 return jsonify(error="Forbidden"), 403
         rows = Enrollment.query.filter_by(class_id=class_id, active=True).all()
-        return jsonify([{"id": e.user.id, "name": e.user.name, "student_id": e.user.student_id,
-                         "username": e.user.username} for e in rows])
+        people = sorted((e.user for e in rows), key=name_sort_key)
+        return jsonify([{"id": person.id, "name": person.name,
+                         "student_id": person.student_id, "username": person.username,
+                         "surname": person.surname, "given_name": person.given_name,
+                         "name_split_uncertain": bool(person.name_split_uncertain)}
+                        for person in people])
 
     # Attendance sessions
     @app.route("/api/sessions", methods=["GET", "POST"])
@@ -2172,6 +2249,8 @@ def create_app():
         ensure_class_year_level_column()
         ensure_enrollment_status_column()
         ensure_session_pulse_column()
+        ensure_user_name_columns()
+        backfill_user_names()
     return app
 
 
