@@ -130,6 +130,14 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .legal-content h2{margin:28px 0 8px;font-size:var(--font-lg)}
 .legal-content p,.legal-content li{line-height:1.7}
 .legal-content li+li{margin-top:8px}
+/* Links inside the two legal documents: the app's burgundy rather than the
+   browser's blue, the dark theme's rose when the page is dark, and still a
+   plain underlined link so it reads as one. The focus ring comes from the
+   shared a:focus-visible rule and is untouched. */
+.legal-content a{color:var(--burgundy);text-decoration:underline;text-underline-offset:2px;text-decoration-thickness:1px}
+.legal-content a:hover{color:var(--burgundy-dark)}
+[data-theme="dark"] .legal-content a{color:#FF9DA9}
+[data-theme="dark"] .legal-content a:hover{color:#FFC9D3}
 .legal-content .legal-version{margin-top:0;color:var(--muted);font-size:var(--font-xs)}
 .legal-back{display:inline-flex;align-items:center;gap:var(--space-8);height:38px;padding:0 14px;border:1px solid var(--line);border-radius:var(--radius-pill);background:var(--card-2);color:var(--ink);font-size:var(--font-sm);font-weight:700;cursor:pointer}
 .legal-back:hover{border-color:var(--accent-ring);background:var(--burgundy-soft);color:var(--burgundy)}
