@@ -140,6 +140,7 @@ function showResultCard(options) {
   host.id = "resultCardHost";
   host.className = "result-card-host";
   host.innerHTML = `<section class="result-card result-card--${tone}" role="dialog" aria-modal="false" aria-labelledby="resultCardTitle" aria-describedby="resultCardText" style="--result-card-timeout:${timeout}ms">
+    ${brandMarkMarkup(20)}
     <div class="result-card-icon" aria-hidden="true">${tick}</div>
     <h2 id="resultCardTitle"></h2>
     <p class="result-card-text" id="resultCardText"></p>
@@ -572,6 +573,14 @@ function renderSignup() {
 // Nav icons. One family: a 24px box, 1.8 stroke, round caps and joins, currentColor
 // for both stroke and fill, the same grid as the notification bell and the location
 // pin. Inline paths only: no icon font, no CDN, no package to pay for or to lose.
+// The flash mark, inline, for the two places a person is not working: an empty
+// state, and the moment a check-in is confirmed. Nothing else uses it.
+const BRAND_FLASH = '<path d="M 4.6 12.6 H 11 L 8.9 17.6 H 4.6 A 2.6 2.6 0 0 1 4.6 12.6 Z" fill="currentColor"/><path d="M 13 6.4 H 19.4 A 2.6 2.6 0 0 1 19.4 11.4 H 10.9 Z" fill="currentColor"/>';
+function brandMarkMarkup(size) {
+  const dim = size || 20;
+  return `<svg class="brand-mark" viewBox="0 0 24 24" width="${dim}" height="${dim}" aria-hidden="true" focusable="false">${BRAND_FLASH}</svg>`;
+}
+
 const NAV_ICONS = {
   dashboard: '<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>',
   classes: '<rect x="8.5" y="3" width="12.5" height="12.5" rx="3"/><rect x="3" y="8.5" width="12.5" height="12.5" rx="3"/>',
@@ -1146,9 +1155,11 @@ async function renderDashboard(main) {
   dashboardData = await api("/api/dashboard", { method: "GET" });
   if (currentUser.role === "Administrator") {
     main.innerHTML = `${dashboardHero(
-      `Welcome, ${currentUser.name}`,
+      `Welcome back, ${currentUser.name}`,
       "Keep the attendance prototype moving: manage accounts and classes, follow live sessions, and review student COR uploads.",
       [["Students & CORs", "Students"], ["Monitor sessions", "Monitoring"]],
+      "",
+      `Welcome back, <em class="hl">${esc(String(currentUser.name).split(" ")[0])}</em>`,
     )}
       <div class="stats-grid">
         ${stat("Active students", dashboardData.students)}
@@ -1168,9 +1179,11 @@ async function renderDashboard(main) {
       </div>`;
   } else if (currentUser.role === "Instructor") {
     main.innerHTML = `${dashboardHero(
-      `Welcome, ${currentUser.name}`,
-      "Your instructor workspace brings classes, live attendance, and the latest submissions together.",
+      `Everything for your classes`,
+      "Live attendance, rosters and the latest submissions, together.",
       [["My classes", "My Classes"], ["Start a session", "Attendance Sessions"]],
+      "",
+      `Everything for your <em class="hl">classes</em>`,
     )}
       <div class="stats-grid">${stat("Assigned classes", dashboardData.classes.length)}
         ${stat("Active sessions", dashboardData.active_sessions)}
@@ -1185,12 +1198,13 @@ async function renderDashboard(main) {
   } else {
     const verified = dashboardData.cor_uploaded;
     main.innerHTML = `${dashboardHero(
-      `Welcome, ${currentUser.name}`,
+      `Welcome back, ${currentUser.name}`,
       "Keep your semester on track: check your attendance, revisit class activity, and make sure your profile is ready for check-in.",
       [["Scan attendance", "Scan Attendance"], ["Edit profile", "Edit Profile"]],
       verified
         ? `<span class="chip green">Verified · COR uploaded</span>`
         : `<span class="chip amber">Not verified · upload COR</span>`,
+      `Welcome back, <em class="hl">${esc(String(currentUser.name).split(" ")[0])}</em>`,
     )}
       <div class="stats-grid">${stat("Attendance", dashboardData.percentage+"%")}
         ${stat("Present", dashboardData.present)}${stat("Late", dashboardData.late)}
@@ -1212,9 +1226,9 @@ async function renderDashboard(main) {
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
 }
 
-function dashboardHero(title, description, actions, badge = "") {
+function dashboardHero(title, description, actions, badge = "", titleHtml = "") {
   return `<section class="dashboard-hero">
-    <div><span class="hero-eyebrow">PUPScan overview</span><h1>${esc(title)}</h1>
+    <div><span class="hero-eyebrow">PUPScan overview</span><h1>${titleHtml || esc(title)}</h1>
       <p>${esc(description)}</p>${badge ? `<div class="hero-badge">${badge}</div>` : ""}</div>
     <div class="hero-actions">${actions.map(([label, target]) =>
       `<button class="secondary" data-go="${esc(target)}">${esc(label)}</button>`).join("")}</div>
@@ -1370,13 +1384,14 @@ const USER_PAGE_SIZE = 20;
 
 // A table with nothing in it keeps its header row, so the reader can still see
 // what would appear there, and offers the one action that fixes it.
-function emptyTableMarkup(headers, message, actionLabel, actionId) {
+function emptyTableMarkup(headers, message, actionLabel, actionId, headline) {
   // The header row stays, but the message sits outside the table: inside it the
   // message would inherit the table's minimum width and be cut off on a phone.
   return `<div class="table-wrap"><table><thead><tr>${headers.map(head => `<th>${esc(head)}</th>`).join("")}</tr></thead></table></div>
-    <div class="list-empty">
-      <strong>No results found</strong>
-      <span>${esc(message)}</span>
+    <div class="list-empty empty-state">
+      ${brandMarkMarkup()}
+      <strong>${headline || "No results found"}</strong>
+      <p>${esc(message)}</p>
       ${actionLabel ? `<button type="button" class="text-button" id="${actionId}">${esc(actionLabel)}</button>` : ""}
     </div>`;
 }
@@ -1421,7 +1436,7 @@ function pagerMarkup(kind, rows, page) {
 
 function classRegisterMarkup(roster, records, page = 1) {
   if (!roster.length) {
-    return `<div class="register-empty"><p class="muted">No students are enrolled in this class yet. They appear here as soon as an enrollment is approved.</p></div>`;
+    return `<div class="register-empty empty-state">${brandMarkMarkup()}<strong>No students enrolled <em class="hl">yet</em></strong><p>They appear here as soon as an enrollment is approved.</p></div>`;
   }
   const byStudent = new Map(records.map(record => [record.user_id, record]));
   // Absent is a record too, but nobody "checked in" to be marked absent.
@@ -1559,8 +1574,8 @@ async function renderUsers(main, role) {
     const start = (page - 1) * USER_PAGE_SIZE;
     const shown = rows.slice(start, start + USER_PAGE_SIZE);
     if (!rows.length) {
-      userTable.innerHTML = emptyTableMarkup(headers, "No student matches that search. Try a shorter name, a username, a student ID, or a class.",
-        "Clear search", "clearUserSearch");
+      userTable.innerHTML = emptyTableMarkup(headers, "Try a shorter name, a username, a student ID, or a class.",
+        "Clear search", "clearUserSearch", 'No student matches that <em class="hl">search</em>');
       const clear = userTable.querySelector("#clearUserSearch");
       if (clear) clear.onclick = () => {
         const search = document.querySelector("#userSearch");
@@ -2684,7 +2699,7 @@ async function renderReports(main, prefill) {
   ]);
   main.innerHTML=`<section class="report-hero">
       <span class="hero-eyebrow">Reporting workspace</span>
-      <h1>Build an attendance report</h1>
+      <h1>Build an attendance <em class="hl">report</em></h1>
       <p>Choose a subject and a date range to build a focused attendance export. Narrow it by status, and add an overview if you want the report to carry context.</p>
     </section>
     <div class="report-grid">
@@ -2728,7 +2743,7 @@ async function renderReports(main, prefill) {
   function updateReportPreview() {
     const course=classes.find(item=>String(item.id)===subjectSelect.value);
     if(!course) {
-      preview.innerHTML='<p class="muted">Choose a subject to preview the attendance summary.</p>';
+      preview.innerHTML=`<div class="empty-state">${brandMarkMarkup()}<strong>Choose a <em class="hl">subject</em></strong><p>Its records and counts appear here as soon as you pick one.</p></div>`;
       return;
     }
     const from=dateInput.value;
