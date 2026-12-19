@@ -16,6 +16,11 @@ class User(UserMixin, db.Model):
     email = db.Column(db.String(120), unique=True)
     active = db.Column(db.Boolean, default=True, nullable=False)
     student_id = db.Column(db.String(30), unique=True)
+    # Kept separate so a class register can sort by surname. The full name
+    # string stays the display name and the fallback when a split is unsure.
+    surname = db.Column(db.String(80))
+    given_name = db.Column(db.String(80))
+    name_split_uncertain = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     instructor_classes = db.relationship(
@@ -323,3 +328,76 @@ class AuditLogScope(db.Model):
     session_id = db.Column(db.Integer, db.ForeignKey("attendance_session.id", ondelete="SET NULL"))
     subject_user_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
     audit_log = db.relationship("AuditLog", back_populates="scope")
+
+
+
+
+
+
+# Provisional list of surname particles, written from how Filipino and Spanish
+# names are built rather than from the live roster, which could not be read.
+# One constant on purpose: extend it when the real class list arrives.
+SURNAME_PARTICLES = (
+    "de", "del", "dela", "de la", "de las", "de los", "delas", "delos",
+    "san", "santa", "sta", "sta.", "santo", "van", "von", "da", "das", "dos",
+    "la", "las", "los", "mc", "mac", "dizon",
+)
+NAME_SUFFIXES = ("jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "v")
+
+
+def split_full_name(full_name):
+    """Return (surname, given_name, uncertain) for a single stored name string.
+
+    Uncertain means the split was a guess rather than a reading: a one-word
+    name, a surname-first listing, a leading particle, or an unusually long
+    run of names. Those rows keep the full string as their sort key so a
+    compound surname can never be filed under its first letter.
+    """
+    name = " ".join(str(full_name or "").split())
+    if not name:
+        return "", "", True
+    if "," in name:
+        surname, _, given = name.partition(",")
+        surname = surname.strip()
+        given = " ".join(given.split())
+        if surname and given:
+            return surname, given, False
+        return name, "", True
+    tokens = name.split(" ")
+    uncertain = False
+    while tokens and tokens[-1].lower().strip(",") in NAME_SUFFIXES:
+        # A suffix does not change which word is the surname, so dropping it
+        # is not a guess and must not flag the row.
+        tokens.pop()
+    if not tokens:
+        return name, "", True
+    if len(tokens) == 1:
+        return tokens[0], "", True
+    particles = {particle.lower() for particle in SURNAME_PARTICLES}
+    if tokens[0].lower() in particles:
+        # Surname-first listing, common on class sheets: "Dela Cruz Maria".
+        end = 1
+        while end < len(tokens) - 1 and tokens[end].lower() in particles:
+            end += 1
+        return " ".join(tokens[:end + 1]), " ".join(tokens[end + 1:]), True
+    end = len(tokens) - 1
+    while end > 1 and tokens[end - 1].lower() in particles:
+        end -= 1
+    surname = " ".join(tokens[end:])
+    given = " ".join(tokens[:end])
+    if not given:
+        return surname, "", True
+    if len(tokens) > 4:
+        uncertain = True
+    if len(surname.split(" ")) > 3:
+        uncertain = True
+    return surname, given, uncertain
+
+
+def apply_name_split(user):
+    """Fill the structured name fields from the single display name."""
+    surname, given, uncertain = split_full_name(user.name)
+    user.surname = surname
+    user.given_name = given
+    user.name_split_uncertain = uncertain
+    return user
