@@ -3,6 +3,7 @@ import io
 import os
 import secrets
 import hashlib
+import hmac
 import math
 import re
 from datetime import datetime, timezone, timedelta, date
@@ -30,6 +31,9 @@ YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Othe
 MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_BATCH_REVIEW_RECORDS = 100
+OVERDUE_GRACE_MINUTES = 5
+ABSENT_WINDOW_DAYS = 7
+SEEN_NOTIFICATION_PREFIX = "seen:"
 
 
 def utcnow():
@@ -116,27 +120,140 @@ def public_base_url():
     return request.url_root.rstrip("/")
 
 
-def create_session_qr(session):
-    raw = secrets.token_urlsafe(24)
-    token_hash = hashlib.sha256(raw.encode()).hexdigest()
-    expires_at = utcnow() + timedelta(minutes=app.config["QR_TOKEN_TTL_MINUTES"])
-    QRToken.query.filter_by(session_id=session.id, active=True).update({"active": False})
-    db.session.add(QRToken(
-        session_id=session.id,
-        token_hash=token_hash,
-        expires_at=expires_at,
-        active=True,
-    ))
+# The QR code rotates on a fixed time window. Tokens are derived, not stored:
+# a token is an HMAC of the session and the window it belongs to, so every
+# server instance agrees on which codes are live without sharing state, and a
+# scan is checked against the current window plus the one before it.
+_QR_IMAGE_CACHE = {}
+
+
+def qr_secret():
+    return str(app.config["SECRET_KEY"]).encode()
+
+
+def qr_window(now=None):
+    now = now or utcnow()
+    return int(now.timestamp() // app.config["QR_ROTATION_SECONDS"])
+
+
+def qr_window_start(window):
+    return datetime.fromtimestamp(
+        window * app.config["QR_ROTATION_SECONDS"], tz=timezone.utc
+    ).replace(tzinfo=None)
+
+
+def qr_mac(session_id, window):
+    digest = hmac.new(
+        qr_secret(), f"qr:{session_id}:{window}".encode(), hashlib.sha256
+    ).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")[:22]
+
+
+def qr_token_for(session_id, window):
+    return f"{session_id}.{qr_mac(session_id, window)}"
+
+
+def qr_seconds_left(now=None):
+    now = now or utcnow()
+    rotation = app.config["QR_ROTATION_SECONDS"]
+    return max(1, math.ceil((qr_window(now) + 1) * rotation - now.timestamp()))
+
+
+def qr_image_data_uri(raw):
+    window_key = (public_base_url(), raw)
+    cached = _QR_IMAGE_CACHE.get(window_key)
+    if cached:
+        return cached
     image = qrcode.make(public_base_url() + "/scan.html?token=" + raw)
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     data_uri = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    if len(_QR_IMAGE_CACHE) > 40:
+        _QR_IMAGE_CACHE.clear()
+    _QR_IMAGE_CACHE[window_key] = data_uri
+    return data_uri
+
+
+def session_qr_payload(session, now=None):
+    now = now or utcnow()
+    window = qr_window(now)
+    raw = qr_token_for(session.id, window)
     return {
         "token": raw,
-        "qr": data_uri,
-        "expires_at": utc_isoformat(expires_at),
-        "ttl_minutes": app.config["QR_TOKEN_TTL_MINUTES"],
+        "qr": qr_image_data_uri(raw),
+        "window": window,
+        "rotates_at": utc_isoformat(qr_window_start(window + 1)),
+        "seconds_left": qr_seconds_left(now),
+        "rotation_seconds": app.config["QR_ROTATION_SECONDS"],
     }
+
+
+def create_session_qr(session):
+    return session_qr_payload(session)
+
+
+def resolve_qr_token(raw, now=None):
+    """Return (session, window_offset, problem) for a scanned code.
+
+    offset 0 is the live window and offset 1 the window just before it, so a
+    scan that lands either side of a rotation still works. A token from a
+    window further back is reported as rotated rather than invalid, so the
+    student is told the code changed instead of being told they typed it wrong.
+    """
+    now = now or utcnow()
+    if "." not in raw:
+        return None, None, "token_invalid"
+    session_part, mac = raw.split(".", 1)
+    if not session_part.isdigit() or not mac:
+        return None, None, "token_invalid"
+    session = db.session.get(AttendanceSession, int(session_part))
+    if session is None:
+        return None, None, "token_invalid"
+    window = qr_window(now)
+    # A pulse session makes the student watch a 30 second rhythm with the code
+    # turning over underneath them, so it gets one more window of grace than a
+    # plain session does.
+    accepted = app.config["QR_ACCEPTED_WINDOWS"] + (1 if session.pulse_enabled else 0)
+    for offset in range(accepted):
+        if hmac.compare_digest(qr_mac(session.id, window - offset), mac):
+            return session, offset, None
+    for offset in range(accepted, accepted + 60):
+        if hmac.compare_digest(qr_mac(session.id, window - offset), mac):
+            return session, offset, "code_rotated"
+    return session, None, "token_invalid"
+
+
+def checkin_ticket_mac(session_id, user_id, expires_ts):
+    return hmac.new(
+        qr_secret(), f"ticket:{session_id}:{user_id}:{int(expires_ts)}".encode(),
+        hashlib.sha256,
+    ).digest().hex()[:32]
+
+
+def issue_checkin_ticket(session_id, user_id, now=None):
+    """A short-lived proof that this student scanned a live code.
+
+    A phone can be slow, or spend a while on the camera, and the code will have
+    rotated by the time the check-in is submitted. The ticket carries the scan
+    past that point without keeping the code itself alive.
+    """
+    now = now or utcnow()
+    expires_ts = int((now + timedelta(seconds=app.config["CHECKIN_TICKET_TTL_SECONDS"])).timestamp())
+    return f"{session_id}.{expires_ts}.{checkin_ticket_mac(session_id, user_id, expires_ts)}"
+
+
+def resolve_checkin_ticket(raw, user_id, now=None):
+    now = now or utcnow()
+    parts = (raw or "").split(".")
+    if len(parts) != 3 or not parts[0].isdigit() or not parts[1].isdigit():
+        return None
+    session_id, expires_ts, mac = int(parts[0]), int(parts[1]), parts[2]
+    if expires_ts < int(now.timestamp()):
+        return None
+    expected = checkin_ticket_mac(session_id, user_id, expires_ts)
+    if not hmac.compare_digest(expected, mac):
+        return None
+    return db.session.get(AttendanceSession, session_id)
 
 
 def attendance_status_for(session, now=None):
@@ -406,7 +523,9 @@ def create_app():
         CAMPUS_LATITUDE=float(os.environ.get("PUPSCAN_CAMPUS_LATITUDE", "14.699749")),
         CAMPUS_LONGITUDE=float(os.environ.get("PUPSCAN_CAMPUS_LONGITUDE", "121.0821838")),
         GEOFENCE_RADIUS_METERS=float(os.environ.get("PUPSCAN_GEOFENCE_RADIUS_METERS", "100")),
-        QR_TOKEN_TTL_MINUTES=int(os.environ.get("PUPSCAN_QR_TOKEN_TTL_MINUTES", "15")),
+        QR_ROTATION_SECONDS=int(os.environ.get("PUPSCAN_QR_ROTATION_SECONDS", "20")),
+        QR_ACCEPTED_WINDOWS=int(os.environ.get("PUPSCAN_QR_ACCEPTED_WINDOWS", "2")),
+        CHECKIN_TICKET_TTL_SECONDS=int(os.environ.get("PUPSCAN_CHECKIN_TICKET_TTL_SECONDS", "900")),
         PULSE_CHALLENGE_TTL_SECONDS=int(os.environ.get("PUPSCAN_PULSE_CHALLENGE_TTL_SECONDS", "180")),
         PULSE_FLASH_MS=int(os.environ.get("PUPSCAN_PULSE_FLASH_MS", "350")),
         PULSE_TOLERANCE_MS=int(os.environ.get("PUPSCAN_PULSE_TOLERANCE_MS", "180")),
@@ -414,8 +533,10 @@ def create_app():
         PULSE_MAX_ATTEMPTS=int(os.environ.get("PUPSCAN_PULSE_MAX_ATTEMPTS", "5")),
         PUBLIC_BASE_URL=os.environ.get("PUPSCAN_PUBLIC_BASE_URL", "").strip().rstrip("/"),
     )
-    if not 1 <= app.config["QR_TOKEN_TTL_MINUTES"] <= 1440:
-        raise ValueError("PUPSCAN_QR_TOKEN_TTL_MINUTES must be between 1 and 1440")
+    if not 5 <= app.config["QR_ROTATION_SECONDS"] <= 3600:
+        raise ValueError("PUPSCAN_QR_ROTATION_SECONDS must be between 5 and 3600")
+    if not 1 <= app.config["QR_ACCEPTED_WINDOWS"] <= 6:
+        raise ValueError("PUPSCAN_QR_ACCEPTED_WINDOWS must be between 1 and 6")
     if not -90 <= app.config["CAMPUS_LATITUDE"] <= 90:
         raise ValueError("PUPSCAN_CAMPUS_LATITUDE must be between -90 and 90")
     if not -180 <= app.config["CAMPUS_LONGITUDE"] <= 180:
@@ -685,6 +806,96 @@ def create_app():
                            for n in Notification.query.filter_by(user_id=current_user.id)
                            .order_by(Notification.created_at.desc()).limit(20).all()]
         )
+
+    # Instructor notifications. Everything here is derived from records the
+    # instructor already owns, so there is no second source of truth to drift.
+    def seen_notification_keys(user_id):
+        rows = Notification.query.filter(
+            Notification.user_id == user_id,
+            Notification.title.startswith(SEEN_NOTIFICATION_PREFIX),
+        ).all()
+        return {row.title[len(SEEN_NOTIFICATION_PREFIX):] for row in rows}
+
+    def instructor_notification_items(user):
+        now = utcnow()
+        items = []
+        sessions = AttendanceSession.query.filter_by(instructor_id=user.id).all()
+        for s in sessions:
+            course = s.class_
+            class_label = f"{course.name} · {course.section}" if course else "Class"
+            if s.status == "active" and s.start_time:
+                expected_end = s.start_time + timedelta(minutes=s.duration_minutes or 60)
+                if now > expected_end + timedelta(minutes=OVERDUE_GRACE_MINUTES):
+                    items.append({
+                        "key": f"overdue:session:{s.id}",
+                        "kind": "overdue",
+                        "title": "Session is still running",
+                        "detail": f"{s.title} · {class_label}",
+                        "time": utc_isoformat(expected_end),
+                        "session_id": s.id,
+                    })
+            if (s.status == "ended" and s.end_time
+                    and s.end_time >= now - timedelta(days=ABSENT_WINDOW_DAYS)):
+                absent = sum(1 for r in s.records if r.status == "Absent")
+                if absent:
+                    items.append({
+                        "key": f"absent:session:{s.id}",
+                        "kind": "absent",
+                        "title": f"{absent} student{'s' if absent != 1 else ''} marked absent",
+                        "detail": f"{s.title} · {class_label}",
+                        "time": utc_isoformat(s.end_time),
+                        "session_id": s.id,
+                        "class_id": s.class_id,
+                        "session_date": s.session_date.isoformat(),
+                    })
+            for r in s.records:
+                if r.status == "Pending review":
+                    items.append({
+                        "key": f"review:record:{r.id}",
+                        "kind": "review",
+                        "title": "Check-in needs review",
+                        "detail": f"{r.student.name} · {class_label}",
+                        "time": utc_isoformat(r.recorded_at),
+                        "session_id": s.id,
+                        "record_id": r.id,
+                    })
+        items.sort(key=lambda item: item["time"], reverse=True)
+        seen = seen_notification_keys(user.id)
+        for item in items:
+            item["read"] = item["key"] in seen
+        return items
+
+    @app.get("/api/notifications")
+    @roles_required("Instructor")
+    def notification_feed():
+        items = instructor_notification_items(current_user)
+        return jsonify(items=items, unread=sum(1 for item in items if not item["read"]))
+
+    @app.post("/api/notifications/seen")
+    @roles_required("Instructor")
+    def notification_mark_seen():
+        payload = request.get_json(silent=True) or {}
+        keys = payload.get("keys")
+        if not isinstance(keys, list):
+            return jsonify(error="A list of notification keys is required"), 400
+        if len(keys) > 200:
+            return jsonify(error="Too many notification keys"), 400
+        clean = [key.strip()[:150] for key in keys if isinstance(key, str) and key.strip()]
+        existing = seen_notification_keys(current_user.id)
+        added = 0
+        for key in dict.fromkeys(clean):
+            if key in existing:
+                continue
+            db.session.add(Notification(
+                user_id=current_user.id,
+                title=SEEN_NOTIFICATION_PREFIX + key,
+                message="Read marker",
+                read=True,
+            ))
+            added += 1
+        if added:
+            db.session.commit()
+        return jsonify(ok=True, marked=added)
 
     @app.get("/api/activity")
     @login_required
@@ -1226,6 +1437,17 @@ def create_app():
         db.session.commit()
         return jsonify(qr_data)
 
+    @app.get("/api/sessions/<int:session_id>/qr")
+    @roles_required("Instructor")
+    def session_qr_state(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        if s.status != "active":
+            return jsonify(error="QR codes are available only for active sessions",
+                           reason="session_inactive"), 409
+        return jsonify(session_qr_payload(s))
+
     @app.post("/api/sessions/<int:session_id>/qr")
     @roles_required("Instructor")
     def refresh_session_qr(session_id):
@@ -1234,11 +1456,7 @@ def create_app():
             return jsonify(error="Forbidden"), 403
         if s.status != "active":
             return jsonify(error="QR codes are available only for active sessions"), 409
-        qr_data = create_session_qr(s)
-        record_audit(current_user.id, "session_qr_refreshed", f"QR code refreshed for session {s.id}",
-                     class_id=s.class_id, session_id=s.id)
-        db.session.commit()
-        return jsonify(qr_data)
+        return jsonify(session_qr_payload(s))
 
     @app.post("/api/sessions/<int:session_id>/pulse/start")
     @roles_required("Instructor")
@@ -1282,12 +1500,16 @@ def create_app():
     def submit_pulse_report():
         d = request.get_json(silent=True) or {}
         raw = str(d.get("token", "")).strip()
-        if not raw:
+        ticket = str(d.get("ticket", "")).strip()
+        if not raw and not ticket:
             return jsonify(error="QR token is required", reason="token_missing"), 400
-        qr = QRToken.query.filter_by(token_hash=hashlib.sha256(raw.encode()).hexdigest()).first()
-        if not qr:
-            return jsonify(error="This check-in code is not valid", reason="token_invalid"), 410
-        s = qr.session
+        s = resolve_checkin_ticket(ticket, current_user.id) if ticket else None
+        if s is None:
+            if not raw:
+                return jsonify(error="This check-in code is not valid", reason="token_invalid"), 410
+            s, window_offset, problem = resolve_qr_token(raw)
+            if s is None or problem:
+                return jsonify(error="This check-in code is not valid", reason="token_invalid"), 410
         record = AttendanceRecord.query.filter_by(
             session_id=s.id, student_id=current_user.id,
         ).first()
@@ -1366,7 +1588,6 @@ def create_app():
         was_running = s.status == "active"
         s.status = "ended"
         s.end_time = utcnow()
-        QRToken.query.filter_by(session_id=s.id, active=True).update({"active": False})
         absent_count = mark_missing_students_absent(s) if was_running else 0
         record_audit(current_user.id, "session_ended",
                      f"Session {s.id}: {absent_count} marked absent",
@@ -1378,19 +1599,20 @@ def create_app():
     @roles_required("Student")
     def attendance_check_in_status():
         raw = request.args.get("token", "").strip()
-        if not raw:
+        ticket = request.args.get("ticket", "").strip()
+        if not raw and not ticket:
             return jsonify(error="QR token is required", reason="token_missing"), 400
-        qr = QRToken.query.filter_by(
-            token_hash=hashlib.sha256(raw.encode()).hexdigest()
-        ).first()
-        if not qr:
+        problem = None
+        s = resolve_checkin_ticket(ticket, current_user.id) if ticket else None
+        if s is None:
+            s, window_offset, problem = resolve_qr_token(raw)
+        if s is None:
             return jsonify(state="token_invalid")
-        s = qr.session
         now = utcnow()
         enrolled = Enrollment.query.filter_by(
             class_id=s.class_id, user_id=current_user.id, active=True
         ).first() is not None
-        payload = {"state": "open", "expires_at": utc_isoformat(qr.expires_at)}
+        payload = {"state": "open", "rotation_seconds": app.config["QR_ROTATION_SECONDS"]}
         if enrolled:
             payload["session"] = {
                 "id": s.id, "title": s.title, "class": s.class_.name,
@@ -1417,11 +1639,12 @@ def create_app():
             payload["state"] = "session_ended"
         elif s.status != "active":
             payload["state"] = "session_not_started"
-        elif not qr.active or qr.expires_at <= now:
-            payload["state"] = "code_expired"
+        elif problem == "code_rotated":
+            payload["state"] = "code_rotated"
         elif not enrolled:
             payload["state"] = "not_enrolled"
         else:
+            payload["ticket"] = issue_checkin_ticket(s.id, current_user.id)
             existing = AttendanceRecord.query.filter_by(
                 session_id=s.id, student_id=current_user.id
             ).first()
@@ -1435,7 +1658,8 @@ def create_app():
     def scan_attendance():
         d = request.get_json(silent=True) or {}
         raw = str(d.get("token", "")).strip()
-        if not raw:
+        ticket_raw = str(d.get("ticket", "")).strip()
+        if not raw and not ticket_raw:
             return jsonify(error="QR token is required", reason="token_missing"), 400
         location = d.get("location")
         location_result = "unavailable"
@@ -1462,21 +1686,24 @@ def create_app():
                 app.config["CAMPUS_LATITUDE"], app.config["CAMPUS_LONGITUDE"],
                 app.config["GEOFENCE_RADIUS_METERS"],
             )
-        token_hash = hashlib.sha256(raw.encode()).hexdigest()
-        qr = QRToken.query.filter_by(token_hash=token_hash, active=True).first()
-        if not qr:
-            return jsonify(error="This QR code is invalid or has been ended",
-                           reason="token_invalid"), 410
-        s = qr.session
+        s = resolve_checkin_ticket(ticket_raw, current_user.id) if ticket_raw else None
+        if s is None:
+            s, window_offset, problem = resolve_qr_token(raw)
+            if s is None:
+                return jsonify(error="This QR code is not valid. Scan the code on your instructor's screen.",
+                               reason="token_invalid"), 410
+            if problem == "code_rotated":
+                return jsonify(error="That code just changed. Scan the new code on your instructor's screen.",
+                               reason="code_rotated"), 410
+            if problem:
+                return jsonify(error="This QR code is not valid. Scan the code on your instructor's screen.",
+                               reason="token_invalid"), 410
         now = utcnow()
-        if s.status != "active" or qr.expires_at <= now \
-                or (s.end_time is not None and s.end_time <= now):
-            qr.active = False
-            db.session.commit()
+        if s.status != "active" or (s.end_time is not None and s.end_time <= now):
             reason = (
                 "session_ended"
                 if s.status == "ended" or (s.end_time is not None and s.end_time <= now)
-                else "code_expired"
+                else "session_not_started"
             )
             return jsonify(error="This attendance session is inactive or expired",
                            reason=reason), 410
