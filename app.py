@@ -8,7 +8,7 @@ import math
 import re
 from datetime import datetime, timezone, timedelta, date
 
-from flask import Flask, render_template, jsonify, request, Response, send_from_directory
+from flask import Flask, render_template, jsonify, request, Response, send_from_directory, abort, redirect, url_for
 from flask_login import LoginManager, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter.util import get_remote_address
@@ -689,6 +689,79 @@ def normalize_uploaded_image(data, allowed_formats, output_format):
         raise ValueError("The processed image must be 5 MB or smaller")
     mime = "image/jpeg" if target_format == "JPEG" else "image/png"
     return result, mime
+
+
+def _student_sort_key(user):
+    """Surname, then given name, then student number: the same order the app
+    uses everywhere else."""
+    surname = (user.surname or "").strip()
+    given = (user.given_name or "").strip()
+    parts = (user.name or "").strip().split()
+    if not surname and parts:
+        surname = parts[-1]
+    if not given and len(parts) > 1:
+        given = " ".join(parts[:-1])
+    return (surname.casefold(), given.casefold(), (user.student_id or "").casefold())
+
+
+def _report_roster(selected_class, records):
+    """Every student who belongs on the sheet: the subject's active roster plus
+    anyone holding a record in the range. The union is what keeps the sheet
+    honest, because the totals then always add up to the records the report
+    preview counted, even for legacy records whose student is no longer enrolled.
+    """
+    roster = []
+    if selected_class:
+        roster = User.query.join(Enrollment, Enrollment.user_id == User.id).filter(
+            Enrollment.class_id == selected_class.id,
+            Enrollment.active.is_(True),
+        ).all()
+    seen = {student.id for student in roster}
+    for record in records:
+        if record.student_id in seen:
+            continue
+        student = record.student
+        if student is None:
+            continue
+        seen.add(student.id)
+        roster.append(student)
+    return roster
+
+
+def _per_student_totals(records, students):
+    """One row per student, counted from the records already filtered by the
+    report's own filters. Attendance % uses recorded Present, Late and Absent
+    only, the same rule the dashboard uses, and is None when nothing was
+    recorded, so the caller prints a dash instead of NaN or a fake 0%."""
+    by_student = {}
+    for record in records:
+        entry = by_student.setdefault(record.student_id, {
+            "Present": 0, "Late": 0, "Absent": 0, "Pending review": 0,
+        })
+        if record.status in entry:
+            entry[record.status] += 1
+    out = []
+    for student in sorted(students, key=_student_sort_key):
+        counts = by_student.get(student.id, {
+            "Present": 0, "Late": 0, "Absent": 0, "Pending review": 0,
+        })
+        settled = counts["Present"] + counts["Late"] + counts["Absent"]
+        percentage = round((counts["Present"] + counts["Late"]) * 100 / settled, 1) if settled else None
+        parts = (student.name or "").strip().split()
+        surname = (student.surname or "").strip() or (parts[-1] if parts else "")
+        given = (student.given_name or "").strip() or (" ".join(parts[:-1]) if len(parts) > 1 else "")
+        out.append({
+            "student_id": student.student_id or "",
+            "surname": surname,
+            "given_name": given,
+            "present": counts["Present"],
+            "late": counts["Late"],
+            "absent": counts["Absent"],
+            "pending": counts["Pending review"],
+            "percentage": percentage,
+            "settled": settled,
+        })
+    return out
 
 
 def create_app():
@@ -2202,6 +2275,85 @@ def create_app():
         db.session.commit()
         return jsonify(ok=True, updated=len(reviewed), records=reviewed)
 
+    @app.get("/reports/master-list")
+    @login_required
+    def master_list():
+        """The printable master list: a document, not a screen. Same filters and
+        the same counting rule as the CSV, rendered on its own page with no app
+        chrome so it can go straight into an appendix."""
+        raw_class = request.args.get("class_id", "")
+        try:
+            class_id = int(raw_class)
+        except (TypeError, ValueError):
+            return redirect(url_for("index"))
+        selected_class = db.session.get(Class, class_id)
+        if not selected_class:
+            abort(404)
+        if current_user.role == "Instructor" and selected_class.instructor_id != current_user.id:
+            abort(403)
+        if current_user.role == "Student" and not Enrollment.query.filter_by(
+            class_id=selected_class.id, user_id=current_user.id, active=True
+        ).first():
+            abort(403)
+
+        range_start = range_end = None
+        for key in ("from", "to"):
+            raw = str(request.args.get(key, "")).strip()
+            if not raw:
+                continue
+            try:
+                parsed = date.fromisoformat(raw)
+            except ValueError:
+                parsed = None
+            if parsed:
+                if key == "from":
+                    range_start = parsed
+                else:
+                    range_end = parsed
+
+        status = str(request.args.get("status", "")).strip()
+        allowed = {"Present", "Late", "Absent", "Pending review"}
+        if status not in allowed:
+            status = ""
+
+        query = AttendanceRecord.query.join(AttendanceSession).filter(
+            AttendanceSession.class_id == selected_class.id
+        )
+        if range_start:
+            query = query.filter(AttendanceSession.session_date >= range_start)
+        if range_end:
+            query = query.filter(AttendanceSession.session_date <= range_end)
+        if status:
+            query = query.filter(AttendanceRecord.status == status)
+        records = query.all()
+
+        roster = _report_roster(selected_class, records)
+        rows = _per_student_totals(records, roster)
+        totals = {
+            "present": sum(r["present"] for r in rows),
+            "late": sum(r["late"] for r in rows),
+            "absent": sum(r["absent"] for r in rows),
+            "pending": sum(r["pending"] for r in rows),
+        }
+        if range_start and range_end:
+            range_label = f"{range_start.isoformat()} to {range_end.isoformat()}"
+        elif range_start:
+            range_label = f"From {range_start.isoformat()}"
+        elif range_end:
+            range_label = f"Up to {range_end.isoformat()}"
+        else:
+            range_label = "All dates"
+        return render_template(
+            "master_list.html",
+            subject=selected_class,
+            instructor=selected_class.instructor,
+            rows=rows,
+            totals=totals,
+            range_label=range_label,
+            status=status,
+            generated=datetime.now(),
+        )
+
     @app.route("/api/reports/csv", methods=["GET", "POST"])
     @login_required
     def report_csv():
@@ -2307,15 +2459,21 @@ def create_app():
             writer.writerow(["Statuses", ", ".join(statuses)])
         if overview:
             writer.writerow(["Overview", overview])
+        # One row per student, not one per scan: a master list reads by person.
+        roster = _report_roster(selected_class, rows)
+        writer.writerow(["Note", "Attendance % counts recorded Present, Late and Absent only. "
+                         "An empty percentage means nothing was recorded for that student in this range."])
         writer.writerow([])
         writer.writerow([
-            "Student", "Student ID", "Class", "Section", "Session Date",
-            "Status", "Recorded At",
+            "Student No.", "Surname", "Given Name", "Present", "Late", "Absent",
+            "Pending Review", "Attendance %",
         ])
-        for r in rows:
-            writer.writerow([r.student.name, r.student.student_id or "", r.session.class_.name,
-                             r.session.class_.section, r.session.session_date.isoformat(),
-                             r.status, utc_isoformat(r.recorded_at)])
+        for row in _per_student_totals(rows, roster):
+            writer.writerow([
+                row["student_id"], row["surname"], row["given_name"],
+                row["present"], row["late"], row["absent"], row["pending"],
+                "" if row["percentage"] is None else str(row["percentage"]) + "%",
+            ])
         return Response(out.getvalue(), mimetype="text/csv",
                         headers={
                             "Content-Disposition": "attachment; filename=pupscan-report.csv",
