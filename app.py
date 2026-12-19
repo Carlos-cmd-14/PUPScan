@@ -1380,11 +1380,19 @@ def create_app():
             record = AttendanceRecord.query.filter_by(
                 session_id=s.id, student_id=current_user.id
             ).first()
+            challenge = active_pulse_challenge(s) if s.pulse_enabled else None
             payload["pulse"] = {
                 "enabled": bool(s.pulse_enabled),
-                "challenge_active": active_pulse_challenge(s) is not None,
+                "challenge_active": challenge is not None,
                 "flash_ms": app.config["PULSE_FLASH_MS"],
                 "result": (record.pulse.result if record is not None and record.pulse else None),
+                "challenge_issued_at": (
+                    utc_isoformat(challenge.issued_at) if challenge is not None else None
+                ),
+                "rhythm_ms": (
+                    sum(int(value) for value in challenge.pattern.split(",") if value)
+                    if challenge is not None else None
+                ),
             }
         if s.status == "ended" or (s.end_time is not None and s.end_time <= now):
             payload["state"] = "session_ended"
