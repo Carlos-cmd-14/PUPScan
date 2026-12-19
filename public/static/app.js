@@ -1711,7 +1711,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
     const cardMarkup = course => {
       const requestCount = Number(course.pending_requests) || 0;
       const reviewButton = !isStudent && requestCount
-        ? `<button class="subject-review" data-enrollment-requests="${course.id}" aria-label="Review ${requestCount} enrollment request${requestCount === 1 ? "" : "s"}">Review ${requestCount}</button>`
+        ? `<button class="quiet-action" data-enrollment-requests="${course.id}" aria-label="Review ${requestCount} enrollment request${requestCount === 1 ? "" : "s"}">Review ${requestCount}</button>`
         : "";
       const requestStatus = course.enrollment_status || "none";
       const action = isStudent
@@ -1752,7 +1752,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
         return result;
       });
       results.innerHTML = groupNames.map(group => `<section class="subject-category">
-        <div class="subject-category-heading"><h3>${esc(group === "Other" ? "Other or not specified" : group)}</h3><span>${grouped.get(group).length} subjects</span></div>
+        <div class="subject-category-heading"><h3>${esc(group === "Other" ? "Other or not specified" : group)}</h3><span>${grouped.get(group).length} subject${grouped.get(group).length === 1 ? "" : "s"}</span></div>
         <div class="subject-grid">${grouped.get(group).map(cardMarkup).join("")}</div>
       </section>`).join("");
     }
@@ -1919,7 +1919,7 @@ async function renderSessions(main, liveOnly=false) {
   const visible = liveOnly ? sessions.filter(s=>s.status==="active") : sessions;
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Create session</button>':""}</div>
     ${visible.length ? visible.map(s=>`<article class="session-row"><div><strong>${esc(s.title)}</strong><small>${esc(s.class)} · ${esc(s.section)} · ${esc(s.session_date)} · ${esc(s.status)}</small></div>
-      ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip">${esc(s.status)}</span><button class="secondary" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
+      ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip ${s.status==="active"?"green":s.status==="draft"?"amber":""}">${esc(s.status)}</span><button class="quiet-action" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
     ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
       <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
       <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label>
