@@ -520,9 +520,9 @@ function renderSignup() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log", "Edit Profile"],
-  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log", "Edit Profile"],
-  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log", "Edit Profile"]
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log"],
+  Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
+  Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
 };
 
 function renderShell() {
@@ -532,7 +532,7 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
@@ -541,7 +541,7 @@ function renderShell() {
   bindNotifications();
   bindAvatarMenu();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
-  document.querySelector("#logoutButton").onclick = async () => {
+  window.pupscanSignOut = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
     currentUser = null;
     renderLogin();
@@ -696,9 +696,9 @@ function bindNotifications() {
   loadNotifications(true);
 }
 
-// On a phone the header has no room for the name, and a bare Logout next to the
-// avatar is the easiest accidental tap in the app. The avatar opens a small
-// account menu there. Desktop keeps the name at a glance and never opens it.
+// The avatar opens the account menu at every width. On a phone it carries the
+// identity the header has no room for; on desktop it is the way to the profile
+// and to signing out now that neither sits in the sidebar or the header.
 let avatarMenuOpen = false;
 let avatarMenuDocBound = false;
 
@@ -722,7 +722,7 @@ function openAvatarMenu() {
       const action = item.dataset.avatarAction;
       closeAvatarMenu(true);
       if (action === "profile") navigate("Edit Profile");
-      else if (action === "logout") document.querySelector("#logoutButton").click();
+      else if (action === "logout") window.pupscanSignOut();
     };
   });
   const first = menu.querySelector("[data-avatar-action]");
@@ -745,7 +745,6 @@ function bindAvatarMenu() {
   if (!button) return;
   button.onclick = event => {
     event.stopPropagation();
-    if (!window.matchMedia("(max-width: 680px)").matches) return;
     if (avatarMenuOpen) closeAvatarMenu(true);
     else openAvatarMenu();
   };
@@ -1141,6 +1140,53 @@ function attendanceStatusChip(status) {
   const tone = status === "Present" ? "green" : status === "Late" || status === "Pending review" ? "amber" : "red";
   return `<span class="chip ${tone}">${esc(status)}</span>`;
 }
+// The class register: every enrolled student in one list, surname order, with
+// the status marker in its own narrow column so the gaps are one vertical line
+// to scan rather than something to read row by row.
+const REGISTER_KINDS = {
+  "Present": "present", "Late": "late", "Absent": "absent",
+  "Pending review": "pending", "No status": "none",
+};
+
+function registerStatusKind(status) {
+  return REGISTER_KINDS[status] || "pending";
+}
+
+function classRegisterMarkup(roster, records) {
+  if (!roster.length) {
+    return `<div class="register-empty"><p class="muted">No students are enrolled in this class yet. They appear here as soon as an enrollment is approved.</p></div>`;
+  }
+  const byStudent = new Map(records.map(record => [record.user_id, record]));
+  const checkedIn = roster.filter(person => byStudent.has(person.id)).length;
+  const rows = roster.map(person => {
+    const record = byStudent.get(person.id) || null;
+    const status = record ? record.status : "No status";
+    const kind = registerStatusKind(status);
+    return `<tr class="register-row${record ? "" : " register-row-gap"}">
+      <td class="register-mark-col">${record ? "" : `<span class="register-gap" aria-hidden="true"></span>`}</td>
+      <td class="register-name-col"><span class="register-name">${esc(person.name)}</span><span class="register-sub">${esc(person.student_id || "No student ID")}</span></td>
+      <td class="register-status-col"><span class="register-pill register-pill-${kind}">${esc(status)}</span></td>
+      <td class="register-time-col">${record && record.recorded_at ? esc(notifTimeLabel(record.recorded_at)) : "—"}</td>
+    </tr>`;
+  }).join("");
+  return `<div class="register-summary">${checkedIn} of ${roster.length} checked in</div>
+    <table class="register-table">
+      <thead><tr><th class="register-mark-col"><span class="register-th-hint">Record</span></th><th>Student</th><th>Status</th><th>Checked in</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+async function loadClassRegister(classId, records) {
+  const host = document.querySelector("#classRegister");
+  if (!host) return;
+  try {
+    const roster = await api(`/api/classes/${classId}/students`, { method: "GET" });
+    host.innerHTML = classRegisterMarkup(roster, records);
+  } catch (error) {
+    host.innerHTML = `<p class="muted">The class register could not be loaded.</p>`;
+  }
+}
+
 function liveRecordsMarkup(records, selectedIds = new Set()) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
@@ -1597,7 +1643,10 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     <div class="session-actions"><button id="endMonitor" class="danger">End session</button></div></section>
     <section class="panel"><h2>Live records</h2><p class="muted">Scans with unavailable or uncertain location require your decision. Select several pending records to allow them together, or review records individually.</p>
       <div class="bulk-review"><span id="bulkSelectionCount">0 selected</span><button id="allowSelectedRecords" class="primary" disabled>Allow selected</button></div>
-      <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds)}</div></section></div>
+      <div id="liveRecords">${liveRecordsMarkup(s.records, selectedRecordIds)}</div></section>
+    <section class="panel register-panel"><div class="panel-head"><h2>Class register</h2><span class="chip">${esc(s.class)} · ${esc(s.section)}</span></div>
+      <p class="muted register-note">Every enrolled student, by surname. A dot marks a student with no record yet.</p>
+      <div id="classRegister"><p class="muted">Loading the register…</p></div></section></div>
     <section class="panel"><h2>Record attendance manually</h2><p class="muted">Use this when a student cannot scan the code.</p>
       <div class="form-grid"><label>Student<select id="manualStudent"><option value="">Loading students…</option></select></label></div>
       <div class="session-actions"><button id="manualRecord" class="primary" type="button" disabled>Record attendance</button></div></section>
@@ -1606,6 +1655,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       <div class="session-actions"><button id="startPulseChallenge" class="primary" type="button">Flash the screen</button><button id="stopPulseChallenge" class="secondary" type="button">Stop</button></div>
       <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Press Flash the screen when you are ready."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
   if (s.status === "active") startQrRotation(sessionId);
+  loadClassRegister(s.class_id, s.records);
   const manualStudentSelect=document.querySelector("#manualStudent");
   const manualRecordButton=document.querySelector("#manualRecord");
   api(`/api/classes/${s.class_id}/students`,{method:"GET"}).then(students=>{
