@@ -29,8 +29,8 @@
   const DEFAULTS = {
     minIntervalMs: 250,
     maxIntervalMs: 6000,
-    minEdgeRate: 15,
-    minExcursion: 2.5,
+    minEdgeRate: 8,
+    minExcursion: 1.2,
     expectedFlashMs: 350,
     noiseSigmaMultiplier: 2.5,
     hysteresisRatio: 0.45,

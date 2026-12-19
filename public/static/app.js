@@ -1093,9 +1093,9 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
       <div class="form-grid"><label>Student<select id="manualStudent"><option value="">Loading students…</option></select></label></div>
       <div class="session-actions"><button id="manualRecord" class="primary" type="button" disabled>Record attendance</button></div></section>
     <section class="panel pulse-panel"><h2>Pulse confirmation</h2>
-      ${s.pulse&&s.pulse.enabled?`<p class="muted">1. Students open the check-in link and tap Check in. 2. They tap Start camera and point the phone at this screen. 3. Press Flash the screen and keep this window full screen. The rhythm is issued for this session only; it proves the phone was in front of this screen. Avoid using if you are sensitive to flashing lights.</p>
+      ${s.pulse&&s.pulse.enabled?`<p class="muted">Press Flash the screen and keep this window full screen. The rhythm repeats until it expires, so students can check in at any moment and catch it. Students tap Check in on the link, then Start camera, and point the phone here. Avoid using if you are sensitive to flashing lights.</p>
       <div class="session-actions"><button id="startPulseChallenge" class="primary" type="button">Flash the screen</button><button id="stopPulseChallenge" class="secondary" type="button">Stop</button></div>
-      <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Wait until a student says the camera is watching, then flash."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
+      <p id="pulseStatus" class="muted">${s.pulse.challenge_active?"A rhythm is ready for students.":"No rhythm running. Press Flash the screen when you are ready."}</p>`:`<p class="muted">This session does not use pulse confirmation. Create the session with the camera confirmation option to turn it on.</p>`}</section>`;
   const qrExpiryNote=document.querySelector("#sessionQrExpiry");
   function showQrExpiry(expiresAt) {
     if(!qrExpiryNote)return;
@@ -1213,42 +1213,67 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
   const startPulseButton=document.querySelector("#startPulseChallenge");
   const stopPulseButton=document.querySelector("#stopPulseChallenge");
   let pulseTimer=null;
+  let pulseRunning=false;
   function clearFlashOverlay() {
+    pulseRunning=false;
     if(pulseTimer){clearTimeout(pulseTimer);pulseTimer=null;}
     document.querySelector("#pulseOverlay")?.remove();
   }
-  function flashScreen(pattern, flashMs) {
+  function flashScreen(pattern, flashMs, expiresAt) {
     clearFlashOverlay();
+    pulseRunning=true;
     const overlay=document.createElement("div");
     overlay.id="pulseOverlay";
     overlay.setAttribute("aria-hidden","true");
-    overlay.style.cssText="position:fixed;inset:0;z-index:9999;background:#ffffff;";
+    overlay.style.cssText="position:fixed;inset:0;z-index:9999;background:#000000;display:flex;align-items:flex-end;justify-content:center;";
+    const note=document.createElement("p");
+    note.style.cssText="margin:0 0 24px;color:#9a9a9a;font:14px system-ui,sans-serif;";
+    note.textContent=`Flashing on repeat. Tap the screen to stop. Expires at ${new Date(expiresAt).toLocaleTimeString()}.`;
+    overlay.appendChild(note);
+    overlay.onclick=()=>stopPulse();
     document.body.appendChild(overlay);
     const steps=[];
     pattern.forEach(gap=>{
       steps.push({level:"#ffffff",ms:flashMs});
       steps.push({level:"#000000",ms:Math.max(120,gap-flashMs)});
     });
+    const expiresAtMs=new Date(expiresAt).getTime();
     let index=0;
     const step=()=>{
+      if(!pulseRunning)return;
+      if(Date.now()>expiresAtMs){
+        clearFlashOverlay();
+        if(pulseStatus)pulseStatus.textContent="This rhythm has expired. Press Flash the screen to issue a new one.";
+        return;
+      }
       if(index>=steps.length){
-        overlay.remove();
-        pulseTimer=null;
-        if(pulseStatus)pulseStatus.textContent="Rhythm finished. Flash again if a student missed it.";
+        index=0;
+        overlay.style.background="#000000";
+        note.textContent=`Flashing on repeat. Tap the screen to stop. Expires at ${new Date(expiresAt).toLocaleTimeString()}.`;
+        pulseTimer=setTimeout(step,PULSE_LOOP_PAUSE_MS);
         return;
       }
       overlay.style.background=steps[index].level;
       pulseTimer=setTimeout(()=>{index+=1;step();},steps[index].ms);
     };
     step();
+    if(pulseStatus)pulseStatus.textContent=`Flashing on repeat until ${new Date(expiresAt).toLocaleTimeString()}. Tap the screen to stop.`;
+  }
+  async function stopPulse() {
+    clearFlashOverlay();
+    if(pulseStatus)pulseStatus.textContent="Rhythm stopped. Press Flash the screen to start a new one.";
+    try {
+      await api(`/api/sessions/${sessionId}/pulse/stop`,{method:"POST",body:"{}"});
+    } catch(error) {
+      if(pulseStatus)pulseStatus.textContent=error.message;
+    }
   }
   if(startPulseButton){
     startPulseButton.onclick=async()=>{
       startPulseButton.disabled=true;
       try {
         const challenge=await api(`/api/sessions/${sessionId}/pulse/start`,{method:"POST",body:"{}"});
-        if(pulseStatus)pulseStatus.textContent=`Flashing now. This rhythm expires at ${new Date(challenge.expires_at).toLocaleTimeString()}.`;
-        flashScreen(challenge.pattern, challenge.flash_ms);
+        flashScreen(challenge.pattern, challenge.flash_ms, challenge.expires_at);
       } catch(error) {
         if(pulseStatus)pulseStatus.textContent=error.message;
       } finally {
@@ -1257,15 +1282,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     };
   }
   if(stopPulseButton){
-    stopPulseButton.onclick=async()=>{
-      clearFlashOverlay();
-      try {
-        await api(`/api/sessions/${sessionId}/pulse/stop`,{method:"POST",body:"{}"});
-        if(pulseStatus)pulseStatus.textContent="Rhythm stopped. Students can no longer confirm until you flash again.";
-      } catch(error) {
-        if(pulseStatus)pulseStatus.textContent=error.message;
-      }
-    };
+    stopPulseButton.onclick=()=>stopPulse();
   }
   setInterval(async()=>{if(!main.isConnected)return;const fresh=await api("/api/sessions",{method:"GET"});const item=fresh.find(x=>x.id===sessionId);if(item&&item.status==="active"){setLiveRecords(item.records);}},3000);
 }
@@ -1306,41 +1323,133 @@ function getAttendanceLocation() {
   ));
 }
 
-const PULSE_CAPTURE_MS = 25000;
+const PULSE_CAPTURE_MS = 30000;
 const PULSE_EARLY_EXIT_INTERVALS = 3;
+const PULSE_LOOP_PAUSE_MS = 1500;
+
+// Watches an already-open camera for the instructor's rhythm. Used by the link
+// path (which opens its own camera) and by the in-app scanner (which is already
+// looking at the screen), so a student never meets a second permission prompt.
+async function watchPulseRhythm({ video, token, status, flashMs, reason }) {
+  const startedAt = performance.now();
+  let flashingNow = false;
+  const ticker = setInterval(() => {
+    if (!status) return;
+    const waited = Math.round((performance.now() - startedAt) / 1000);
+    status.textContent = flashingNow
+      ? `The screen is flashing now. Hold still. (${waited}s)`
+      : `Still looking. Keep the phone pointed at your instructor's screen. (${waited}s)`;
+  }, 1000);
+  if (status) status.textContent = "Still looking. Keep the phone pointed at your instructor's screen. (0s)";
+
+  const pollId = setInterval(async () => {
+    try {
+      const info = await api(`/api/attendance/check-in?token=${encodeURIComponent(token)}`, { method: "GET" });
+      const pulse = info.pulse || {};
+      const issuedAt = pulse.challenge_issued_at ? new Date(pulse.challenge_issued_at).getTime() : 0;
+      const windowMs = (pulse.rhythm_ms || 0) + 4000;
+      flashingNow = Boolean(pulse.challenge_active && issuedAt && Date.now() - issuedAt <= windowMs);
+    } catch (error) {
+      /* keep watching; a failed status poll must not stop the capture */
+    }
+  }, 2000);
+
+  const frames = [];
+  let stopSampling = () => {};
+  try {
+    await new Promise(resolve => {
+      let finished = false;
+      const stop = () => {
+        if (finished) return;
+        finished = true;
+        stopSampling();
+        resolve();
+      };
+      const onFrame = now => {
+        // Monotonic timestamps: a camera stream can restate its media clock, and
+        // a capture whose clock jumps must not corrupt the measured intervals.
+        frames.push({ t: now - startedAt, blocks: window.PulseDetector.sampleFrame(video) });
+        if (now - startedAt >= PULSE_CAPTURE_MS) stop();
+      };
+      let stopped = false;
+      if (video.requestVideoFrameCallback) {
+        const tick = (now, metadata) => {
+          if (stopped || finished) return;
+          onFrame(now, metadata);
+          if (!finished) video.requestVideoFrameCallback(tick);
+        };
+        stopSampling = () => { stopped = true; };
+        video.requestVideoFrameCallback(tick);
+      } else {
+        const timer = setInterval(() => {
+          if (finished) return;
+          onFrame(performance.now(), null);
+        }, 33);
+        stopSampling = () => { stopped = true; clearInterval(timer); };
+      }
+      const check = setInterval(() => {
+        if (finished) return;
+        const detection = window.PulseDetector.detectIntervals(frames, { expectedFlashMs: flashMs });
+        if (detection.intervals.length >= PULSE_EARLY_EXIT_INTERVALS) {
+          clearInterval(check);
+          stop();
+        }
+      }, 1200);
+    });
+  } finally {
+    clearInterval(pollId);
+    clearInterval(ticker);
+  }
+
+  if (typeof window.PulseDetector === "undefined") {
+    return { result: "unverified", reason: "detector-unavailable" };
+  }
+  const detection = window.PulseDetector.detectIntervals(frames, { expectedFlashMs: flashMs });
+  if (window.console && console.debug) {
+    console.debug("pulse-capture", frames.length, JSON.stringify(detection.intervals),
+      detection.reason, detection.sigma, detection.threshold);
+  }
+  if (status) status.textContent = "Checking what the camera saw…";
+  try {
+    return await api("/api/attendance/pulse", {
+      method: "POST",
+      body: JSON.stringify({
+        token,
+        intervals: detection.intervals,
+        confidence: detection.confidence,
+        reason: detection.reason || reason,
+      }),
+    });
+  } catch (error) {
+    return { result: "unverified", reason: error.reason || "report-failed", message: error.message };
+  }
+}
+
+function pulseResultText(result) {
+  return result && result.result === "verified"
+    ? "Confirmed. You were in the room, and your attendance is recorded."
+    : "We could not confirm you were in the room from the camera, so your instructor will review this check-in. Your check-in is saved and nothing is lost.";
+}
 
 function renderPulseCapture(token, action, status, options) {
   const flashMs = (options && options.flash_ms) || (options && options.flashMs) || 350;
   const retry = () => renderPulseCapture(token, action, status, options);
-  const report = async (intervals, confidence, reason) => {
-    try {
-      return await api("/api/attendance/pulse", {
-        method: "POST",
-        body: JSON.stringify({ token, intervals, confidence, reason }),
-      });
-    } catch (error) {
-      return { result: "unverified", reason: error.reason || "report-failed", message: error.message };
-    }
-  };
   const finish = result => {
     action.innerHTML = "";
-    if (result.result === "verified") {
-      status.textContent = "Confirmed. You were in the room, and your attendance is recorded.";
-      return;
-    }
-    status.textContent = "We could not confirm you were in the room from the camera, so your instructor will review this check-in. Your check-in is saved and nothing is lost.";
+    status.textContent = pulseResultText(result);
+    if (result && result.result === "verified") return;
     action.innerHTML = `<button id="retryPulse" class="secondary" type="button">Try the camera again</button>`;
     document.querySelector("#retryPulse").onclick = retry;
   };
 
-  action.innerHTML = `<p class="muted" id="pulseInstruction">Your instructor's screen will flash a few times. Point this phone at that screen, tap Start camera, and hold still while it flashes.</p>
+  action.innerHTML = `<p class="muted" id="pulseInstruction">Your instructor's screen flashes on repeat. Point this phone at that screen, tap Start camera, and keep it pointed there until it finishes.</p>
     <button id="startPulseCamera" class="primary" type="button">Start camera</button>`;
 
   document.querySelector("#startPulseCamera").onclick = async event => {
     const button = event.currentTarget;
     button.disabled = true;
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      finish(await report([], 0, "camera-unavailable"));
+      finish(await reportFailure(token, "camera-unavailable"));
       return;
     }
     let stream = null;
@@ -1351,94 +1460,35 @@ function renderPulseCapture(token, action, status, options) {
       });
     } catch (error) {
       const denied = error && (error.name === "NotAllowedError" || error.name === "PermissionDeniedError");
-      finish(await report([], 0, denied ? "camera-permission-denied" : "camera-unavailable"));
+      finish(await reportFailure(token, denied ? "camera-permission-denied" : "camera-unavailable"));
       return;
     }
-
-    status.textContent = "Watching for the flashes. Keep the camera pointed at your instructor's screen.";
     const instruction = document.querySelector("#pulseInstruction");
-    if (instruction) {
-      instruction.textContent = "Keep the camera pointed at your instructor's screen until this finishes.";
-    }
-
-    // Tell the student when the instructor's screen is actually flashing, so they
-    // know to hold still now rather than guess.
-    const pollId = setInterval(async () => {
-      try {
-        const info = await api(`/api/attendance/check-in?token=${encodeURIComponent(token)}`, { method: "GET" });
-        if (info.pulse && info.pulse.challenge_active) {
-          status.textContent = "The screen is flashing now. Hold still.";
-        } else {
-          status.textContent = "Waiting for your instructor to flash the screen. Keep pointing at it.";
-        }
-      } catch (error) {
-        /* keep watching; a failed status poll must not stop the capture */
-      }
-    }, 2500);
-
+    if (instruction) instruction.textContent = "Keep the camera pointed at your instructor's screen until this finishes.";
     const video = document.createElement("video");
     video.playsInline = true;
     video.muted = true;
     video.srcObject = stream;
-    const frames = [];
-    let stopSampling = () => {};
+    let result;
     try {
       await video.play();
-      await new Promise(resolve => {
-        const startedAt = performance.now();
-        let finished = false;
-        const stop = () => {
-          if (finished) return;
-          finished = true;
-          stopSampling();
-          resolve();
-        };
-        const onFrame = (now, metadata) => {
-          const t = metadata && Number.isFinite(metadata.mediaTime)
-            ? metadata.mediaTime * 1000 : now - startedAt;
-          frames.push({ t, blocks: window.PulseDetector.sampleFrame(video) });
-          if (now - startedAt >= PULSE_CAPTURE_MS) stop();
-        };
-        let stopped = false;
-        if (video.requestVideoFrameCallback) {
-          const tick = (now, metadata) => {
-            if (stopped || finished) return;
-            onFrame(now, metadata);
-            if (!finished) video.requestVideoFrameCallback(tick);
-          };
-          stopSampling = () => { stopped = true; };
-          video.requestVideoFrameCallback(tick);
-        } else {
-          const timer = setInterval(() => {
-            if (finished) return;
-            onFrame(performance.now(), null);
-          }, 33);
-          stopSampling = () => { stopped = true; clearInterval(timer); };
-        }
-        // Look for the rhythm while the student is still watching, so a good
-        // capture ends the wait instead of running the full window.
-        const check = setInterval(() => {
-          if (finished) return;
-          const detection = window.PulseDetector.detectIntervals(frames, { expectedFlashMs: flashMs });
-          if (detection.intervals.length >= PULSE_EARLY_EXIT_INTERVALS) {
-            clearInterval(check);
-            stop();
-          }
-        }, 1200);
-      });
+      result = await watchPulseRhythm({ video, token, status, flashMs });
     } finally {
-      clearInterval(pollId);
       stream.getTracks().forEach(track => track.stop());
     }
-
-    if (typeof window.PulseDetector === "undefined") {
-      finish(await report([], 0, "detector-unavailable"));
-      return;
-    }
-    const detection = window.PulseDetector.detectIntervals(frames, { expectedFlashMs: flashMs });
-    status.textContent = "Checking what the camera saw…";
-    finish(await report(detection.intervals, detection.confidence, detection.reason));
+    finish(result);
   };
+}
+
+async function reportFailure(token, reason) {
+  try {
+    return await api("/api/attendance/pulse", {
+      method: "POST",
+      body: JSON.stringify({ token, intervals: [], confidence: 0, reason }),
+    });
+  } catch (error) {
+    return { result: "unverified", reason: error.reason || "report-failed" };
+  }
 }
 
 function renderScanner(main) {
@@ -1512,6 +1562,22 @@ function renderScanner(main) {
           message.textContent="Requesting location to validate this scan…";
           const {position,error:locationError}=await getAttendanceLocation();
           const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token,location:position})});
+          if(result.pulse_required){
+            // The camera is already open and already pointed at the screen, so the
+            // same session carries on into watching for the rhythm.
+            const liveVideo=document.querySelector("#qrReader video");
+            message.textContent="Check-in saved. Now keep the camera pointed at your instructor's screen while it flashes.";
+            const pulseResult=liveVideo
+              ? await watchPulseRhythm({video:liveVideo,token,status:message,flashMs:350})
+              : await reportFailure(token,"camera-unavailable");
+            message.textContent=pulseResultText(pulseResult);
+            await scanner.stop();
+            await scanner.clear();
+            scanner=null;
+            button.disabled=true;
+            button.textContent="Attendance submitted";
+            return;
+          }
           const resultMessage=result.status==="Pending review"
             ? `Attendance submitted for instructor review (location ${result.location_result}).`
             : `Attendance recorded: ${result.status} (location verified).`;
