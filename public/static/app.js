@@ -1157,7 +1157,11 @@ function classRegisterMarkup(roster, records) {
     return `<div class="register-empty"><p class="muted">No students are enrolled in this class yet. They appear here as soon as an enrollment is approved.</p></div>`;
   }
   const byStudent = new Map(records.map(record => [record.user_id, record]));
-  const checkedIn = roster.filter(person => byStudent.has(person.id)).length;
+  // Absent is a record too, but nobody "checked in" to be marked absent.
+  const checkedIn = roster.filter(person => {
+    const record = byStudent.get(person.id);
+    return record && record.status !== "Absent";
+  }).length;
   const rows = roster.map(person => {
     const record = byStudent.get(person.id) || null;
     const status = record ? record.status : "No status";
