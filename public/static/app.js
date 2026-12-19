@@ -1206,11 +1206,24 @@ async function loadClassRegister(classId, records) {
   }
 }
 
+// Absent first, then anything waiting on the instructor, then the settled
+// check-ins: the rows that need a decision are the ones at the top.
+const LIVE_STATUS_ORDER = { "Absent": 0, "Pending review": 1, "Late": 2, "Present": 3 };
+
+function sortLiveRecords(records) {
+  return [...records].sort((a, b) => {
+    const rankA = LIVE_STATUS_ORDER[a.status] ?? 9;
+    const rankB = LIVE_STATUS_ORDER[b.status] ?? 9;
+    if (rankA !== rankB) return rankA - rankB;
+    return String(a.student || "").localeCompare(String(b.student || ""));
+  });
+}
+
 function liveRecordsMarkup(records, selectedIds = new Set()) {
   if (!records.length) return `<p class="muted">No records available.</p>`;
   const resultLabels = { verified: "Within campus", outside: "Outside campus", uncertain: "Borderline", unavailable: "Unavailable" };
-  return `<div class="table-wrap"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
-    ${records.map(r => {
+  return `<div class="table-wrap records-scroll"><table><thead><tr><th>Select</th><th>Student</th><th>Status</th><th>Location</th><th>Distance / accuracy</th><th>Pulse</th><th>Recorded</th><th>Instructor decision</th></tr></thead><tbody>
+    ${sortLiveRecords(records).map(r => {
       const location = r.location;
       const distance = location && location.distance_meters != null
         ? `${location.distance_meters} m / ±${location.accuracy_meters} m` : "Not available";
@@ -1254,7 +1267,7 @@ function sortUsersBySurname(rows) {
 async function renderUsers(main, role) {
   const users = sortUsersBySurname(await api(`/api/users?role=${role}`, { method:"GET" }));
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${role} management</h2><button id="addUser" class="primary">Add ${role.toLowerCase()}</button></div>
-    <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, or ID" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
+    <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, student ID, or class" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
     <div id="userTable"></div><div id="userPager" class="list-pager"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
       <label>Name<input name="name" maxlength="120" required></label><label>Username<input name="username" minlength="3" maxlength="80" required></label>
@@ -1273,7 +1286,7 @@ async function renderUsers(main, role) {
     const start = (page - 1) * USER_PAGE_SIZE;
     const shown = rows.slice(start, start + USER_PAGE_SIZE);
     if (!rows.length) {
-      userTable.innerHTML = emptyTableMarkup(headers, "No student matches that search. Try a shorter name, a username, or a student ID.",
+      userTable.innerHTML = emptyTableMarkup(headers, "No student matches that search. Try a shorter name, a username, a student ID, or a class.",
         "Clear search", "clearUserSearch");
       const clear = userTable.querySelector("#clearUserSearch");
       if (clear) clear.onclick = () => {
@@ -1338,7 +1351,8 @@ async function renderUsers(main, role) {
     const q = event.target.value.trim().toLowerCase();
     page = 1;
     const filtered = q
-      ? users.filter(u => [u.name, u.username, u.student_id || ""].join(" ").toLowerCase().includes(q))
+      ? users.filter(u => [u.name, u.username, u.student_id || "", (u.classes || []).join(" ")]
+          .join(" ").toLowerCase().includes(q))
       : users;
     drawUsers(filtered);
   };
