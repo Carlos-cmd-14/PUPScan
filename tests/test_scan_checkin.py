@@ -8,7 +8,7 @@ os.environ["DATABASE_URL"] = "sqlite://"
 
 from app import app, db, utcnow
 from models import (
-    AttendanceRecord, AttendanceSession, Class, Enrollment, QRToken, User,
+    AttendanceRecord, AttendanceSession, Class, Enrollment, User,
 )
 
 pupscan_app = importlib.import_module("app")
@@ -36,9 +36,11 @@ class CheckInTestBase(unittest.TestCase):
         app.config.update(
             TESTING=True,
             WTF_CSRF_ENABLED=False,
-            QR_TOKEN_TTL_MINUTES=15,
+            QR_ROTATION_SECONDS=20,
+            QR_ACCEPTED_WINDOWS=2,
             PUBLIC_BASE_URL="",
         )
+        pupscan_app._QR_IMAGE_CACHE.clear()
         with app.app_context():
             db.drop_all()
             db.create_all()
@@ -67,12 +69,13 @@ class CheckInTestBase(unittest.TestCase):
         self.instructor_client = app.test_client()
         login(self.instructor_client, "instructor")
 
-    def start_session(self, title="Attendance"):
+    def start_session(self, title="Attendance", pulse_enabled=False):
         created = self.instructor_client.post("/api/sessions", json={
             "class_id": self.class_id,
             "title": title,
             "session_date": date.today().isoformat(),
             "late_threshold_minutes": 15,
+            "pulse_enabled": pulse_enabled,
         })
         self.assertEqual(created.status_code, 201, created.json)
         session_id = created.json["id"]
@@ -86,51 +89,141 @@ class CheckInTestBase(unittest.TestCase):
         return client
 
 
-class TokenExpiryTests(CheckInTestBase):
-    def test_new_code_expires_after_the_configured_lifetime(self):
-        session_id, payload = self.start_session()
-        expires_at = datetime.fromisoformat(payload["expires_at"])
-        expected = utcnow() + timedelta(minutes=15)
-        self.assertLess(abs((expires_at.replace(tzinfo=None) - expected).total_seconds()), 60)
-        self.assertEqual(payload["ttl_minutes"], 15)
-        with app.app_context():
-            token = QRToken.query.filter_by(session_id=session_id, active=True).one()
-            self.assertLess(token.expires_at.year, 2100)
+FIXED_NOW = datetime(2026, 1, 1, 12, 0, 0)
+FIXED_WINDOW = int(FIXED_NOW.timestamp() // 20)
 
-    def test_configured_lifetime_is_used(self):
-        app.config["QR_TOKEN_TTL_MINUTES"] = 2
-        try:
-            _, payload = self.start_session()
-            expires_at = datetime.fromisoformat(payload["expires_at"])
-            expected = utcnow() + timedelta(minutes=2)
-            self.assertLess(abs((expires_at.replace(tzinfo=None) - expected).total_seconds()), 60)
-            self.assertEqual(payload["ttl_minutes"], 2)
-        finally:
-            app.config["QR_TOKEN_TTL_MINUTES"] = 15
 
-    def test_expired_code_is_rejected(self):
-        session_id, payload = self.start_session()
-        with app.app_context():
-            token = QRToken.query.filter_by(session_id=session_id, active=True).one()
-            token.expires_at = utcnow() - timedelta(seconds=1)
-            db.session.commit()
-        client = self.student_client("student1")
-        response = client.post("/api/attendance/scan", json={
-            "token": payload["token"], "location": CAMPUS_LOCATION,
-        })
+def frozen():
+    return mock.patch.object(pupscan_app, "utcnow", return_value=FIXED_NOW)
+
+
+class RotationTests(CheckInTestBase):
+    """The code is derived from a time window, so these tests pin the clock."""
+
+    def test_the_started_session_reports_the_live_window_and_a_countdown(self):
+        with frozen():
+            session_id, payload = self.start_session()
+        self.assertEqual(payload["rotation_seconds"], 20)
+        self.assertEqual(payload["window"], FIXED_WINDOW)
+        self.assertEqual(payload["seconds_left"], 20)
+        self.assertEqual(payload["token"], pupscan_app.qr_token_for(session_id, FIXED_WINDOW))
+        self.assertTrue(payload["qr"].startswith("data:image/png;base64,"))
+
+    def test_the_code_changes_with_every_window(self):
+        session_id, _ = self.start_session()
+        tokens = {pupscan_app.qr_token_for(session_id, FIXED_WINDOW + offset) for offset in range(4)}
+        self.assertEqual(len(tokens), 4)
+
+    def test_the_previous_window_is_still_accepted(self):
+        with frozen():
+            session_id, _ = self.start_session()
+            client = self.student_client("student1")
+            response = client.post("/api/attendance/scan", json={
+                "token": pupscan_app.qr_token_for(session_id, FIXED_WINDOW - 1),
+                "location": CAMPUS_LOCATION,
+            })
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json["status"], "Present")
+
+    def test_a_code_from_two_windows_back_is_reported_as_changed(self):
+        with frozen():
+            session_id, _ = self.start_session()
+            client = self.student_client("student1")
+            response = client.post("/api/attendance/scan", json={
+                "token": pupscan_app.qr_token_for(session_id, FIXED_WINDOW - 2),
+                "location": CAMPUS_LOCATION,
+            })
         self.assertEqual(response.status_code, 410)
-        self.assertEqual(response.json["reason"], "code_expired")
+        self.assertEqual(response.json["reason"], "code_rotated")
 
-    def test_rotating_a_code_stops_the_previous_one(self):
-        session_id, payload = self.start_session()
-        rotated = self.instructor_client.post(f"/api/sessions/{session_id}/qr", json={})
-        self.assertEqual(rotated.status_code, 200)
-        client = self.student_client("student1")
-        response = client.post("/api/attendance/scan", json={
-            "token": payload["token"], "location": CAMPUS_LOCATION,
-        })
+    def test_a_pulse_session_accepts_one_more_window_of_grace(self):
+        with frozen():
+            session_id, _ = self.start_session(pulse_enabled=True)
+            client = self.student_client("student1")
+            inside = client.post("/api/attendance/scan", json={
+                "token": pupscan_app.qr_token_for(session_id, FIXED_WINDOW - 2),
+                "location": CAMPUS_LOCATION,
+            })
+            beyond = self.student_client("student2").post("/api/attendance/scan", json={
+                "token": pupscan_app.qr_token_for(session_id, FIXED_WINDOW - 3),
+                "location": CAMPUS_LOCATION,
+            })
+        self.assertEqual(inside.status_code, 200, inside.json)
+        self.assertEqual(beyond.status_code, 410)
+        self.assertEqual(beyond.json["reason"], "code_rotated")
+
+    def test_a_scan_started_at_the_very_start_of_a_pulse_watch_still_lands(self):
+        """The whole 30 second camera watch, started on the first second of a window."""
+        with frozen():
+            session_id, _ = self.start_session(pulse_enabled=True)
+            client = self.student_client("student1")
+            scan_token = pupscan_app.qr_token_for(session_id, FIXED_WINDOW)
+        watch_finished = FIXED_NOW + timedelta(seconds=30)
+        with mock.patch.object(pupscan_app, "utcnow", return_value=watch_finished):
+            response = client.post("/api/attendance/scan", json={
+                "token": scan_token, "location": CAMPUS_LOCATION,
+            })
+        self.assertEqual(response.status_code, 200, response.json)
+
+    def test_a_ticket_carries_a_slow_phone_past_the_rotation(self):
+        with frozen():
+            session_id, payload = self.start_session()
+            client = self.student_client("student1")
+            status = client.get(f"/api/attendance/check-in?token={payload['token']}")
+            ticket = status.json["ticket"]
+        self.assertTrue(ticket)
+        later = FIXED_NOW + timedelta(seconds=120)
+        with mock.patch.object(pupscan_app, "utcnow", return_value=later):
+            response = client.post("/api/attendance/scan", json={
+                "ticket": ticket, "location": CAMPUS_LOCATION,
+            })
+        self.assertEqual(response.status_code, 200, response.json)
+
+    def test_a_ticket_cannot_be_borrowed_by_another_student(self):
+        with frozen():
+            _, payload = self.start_session()
+            owner = self.student_client("student1")
+            ticket = owner.get(f"/api/attendance/check-in?token={payload['token']}").json["ticket"]
+            thief = self.student_client("student2")
+            response = thief.post("/api/attendance/scan", json={
+                "ticket": ticket, "location": CAMPUS_LOCATION,
+            })
         self.assertEqual(response.status_code, 410)
         self.assertEqual(response.json["reason"], "token_invalid")
+
+    def test_an_expired_ticket_is_refused(self):
+        with frozen():
+            session_id, _ = self.start_session()
+            client = self.student_client("student1")
+            stale_ts = int((FIXED_NOW - timedelta(seconds=5)).timestamp())
+            stale = f"{session_id}.{stale_ts}.{pupscan_app.checkin_ticket_mac(session_id, self.student_id, stale_ts)}"
+            response = client.post("/api/attendance/scan", json={
+                "ticket": stale, "location": CAMPUS_LOCATION,
+            })
+        self.assertEqual(response.status_code, 410)
+
+    def test_the_check_in_page_reports_a_rotated_code(self):
+        with frozen():
+            session_id, _ = self.start_session()
+            client = self.student_client("student1")
+            response = client.get(
+                f"/api/attendance/check-in?token={pupscan_app.qr_token_for(session_id, FIXED_WINDOW - 2)}"
+            )
+        self.assertEqual(response.json["state"], "code_rotated")
+
+    def test_the_live_code_endpoint_reports_the_current_window(self):
+        with frozen():
+            session_id, _ = self.start_session()
+            response = self.instructor_client.get(f"/api/sessions/{session_id}/qr")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["token"], pupscan_app.qr_token_for(session_id, FIXED_WINDOW))
+        self.assertEqual(response.json["seconds_left"], 20)
+
+    def test_an_ended_session_reports_no_live_code(self):
+        session_id, _ = self.start_session()
+        self.instructor_client.post(f"/api/sessions/{session_id}/end", json={})
+        response = self.instructor_client.get(f"/api/sessions/{session_id}/qr")
+        self.assertEqual(response.status_code, 409)
 
 
 class CheckInStatusTests(CheckInTestBase):
