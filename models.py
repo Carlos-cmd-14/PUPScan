@@ -212,34 +212,6 @@ class AttendanceCorrection(db.Model):
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
-class PulseSession(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    attendance_session_id = db.Column(
-        db.Integer,
-        db.ForeignKey("attendance_session.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    active = db.Column(db.Boolean, default=False, nullable=False)
-    pattern = db.Column(db.String(30), default="single", nullable=False)
-    frequency = db.Column(db.Float, default=1.0, nullable=False)
-    flash_duration = db.Column(db.Integer, default=200, nullable=False)
-    pulse_count = db.Column(db.Integer, default=3, nullable=False)
-    started_at = db.Column(db.DateTime)
-    ended_at = db.Column(db.DateTime)
-
-
-class PulseEvent(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    pulse_session_id = db.Column(
-        db.Integer,
-        db.ForeignKey("pulse_session.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    sequence = db.Column(db.Integer, nullable=False)
-    scheduled_at = db.Column(db.DateTime, nullable=False)
-    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
-
-
 class PulseChallenge(db.Model):
     """One flash rhythm, issued server side and shown only on the instructor's screen.
 
