@@ -282,3 +282,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .app-shell .panel{align-self:start}
 @media(max-width:900px){.app-shell{background:linear-gradient(var(--card),var(--card)) left top/210px 100% no-repeat,var(--bg)}[data-theme="dark"] .app-shell{background:linear-gradient(#261419,#261419) left top/210px 100% no-repeat,radial-gradient(1200px 760px at 6% -14%,#3E1722 0%,#241016 38%,#160C10 100%)}}
 @media(max-width:680px){.app-shell{background:var(--bg)}[data-theme="dark"] .app-shell{background:radial-gradient(900px 600px at 50% -10%,#2E1119 0%,#160C10 100%)}}
+
+/* Surfaces and their text move together in dark. Every hardcoded light
+   surface gets a dark partner here, with text chosen for that surface. */
+.camera-panel .hero-eyebrow{color:var(--burgundy)}
+[data-theme="dark"] .camera-panel{background:var(--card);border-color:var(--line);box-shadow:var(--shadow)}
+[data-theme="dark"] .camera-panel .hero-eyebrow{color:#FF9DA9}
+[data-theme="dark"] .camera-panel-head h2{color:var(--ink)}
+[data-theme="dark"] .profile-verification{background:var(--card);border-color:var(--line)}
+[data-theme="dark"] .bulk-review{background:var(--card-2);border-color:var(--line)}
+[data-theme="dark"] .legal-content{background:var(--card);border-color:var(--line)}
+[data-theme="dark"] .report-counts>div{background:var(--card-2);border-color:var(--line)}
+[data-theme="dark"] .scanner-info-note{background:rgba(154,104,11,.20);border:1px solid rgba(255,217,138,.28);color:#FFE1A8}
+[data-theme="dark"] .scanner-info-note strong{color:#FFE9BE}
+[data-theme="dark"] .toast-icon{background:rgba(255,255,255,.14)}
+[data-theme="dark"] .scan-status{background:rgba(224,58,78,.16);border-left-color:var(--burgundy);color:#FFE3E7}
+[data-theme="dark"] .student-surface .scan-status{background:rgba(224,58,78,.16);color:#FFE3E7}
+[data-theme="dark"] .muted,[data-theme="dark"] .scan-status.muted{color:var(--muted)}
+[data-theme="dark"] input[type="file"]::file-selector-button{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.18);border-radius:6px;color:var(--ink);padding:6px 10px;margin-right:10px;font:inherit}
