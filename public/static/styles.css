@@ -436,10 +436,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 /* Account menu: the avatar opens it on a phone, where the header has no room
    for the name and a bare Logout beside the avatar is an easy wrong tap. */
 .user-menu{position:relative}
-.avatar-button{border:0;padding:0;font:inherit;cursor:pointer}
+.user-menu .avatar-button{border:0;padding:0;font:inherit;background:var(--burgundy-soft);color:var(--burgundy);cursor:pointer}
 .avatar-button:focus-visible{outline:3px solid var(--accent-ring);outline-offset:2px}
 @media(min-width:681px){.avatar-button{pointer-events:none;cursor:default}}
-.avatar-menu{position:absolute;top:calc(100% + 16px);right:0;z-index:60;width:min(240px,calc(100vw - 24px));padding:6px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:0 18px 40px rgba(20,10,14,.18)}
+.avatar-menu{position:absolute;top:calc(100% + 16px);right:0;z-index:60;width:min(240px,calc(100vw - 24px));padding:6px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);box-shadow:0 18px 40px rgba(20,10,14,.18)}
 [data-theme="dark"] .avatar-menu{background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:0 20px 44px rgba(0,0,0,.55)}
 .avatar-menu[hidden]{display:none}
 .avatar-menu-head{padding:10px 10px 9px;border-bottom:1px solid var(--row-line)}
