@@ -203,6 +203,7 @@ async function init() {
   const csrfData = await fetch("/api/csrf").then(r => r.json());
   csrf = csrfData.token;
   const session = await api("/api/session", { method: "GET" });
+  initCustomSelects();
   if (!session.authenticated) {
     // Read the address before renderLogin tidies it, or the flag is gone.
     const wantsSignup = new URLSearchParams(location.search).get("signup") === "1";
@@ -2921,6 +2922,287 @@ async function renderFeedbackOverview(main, page=1, classId="") {
 async function renderNotifications(main) {
   const d=await api("/api/dashboard",{method:"GET"});
   main.innerHTML=`<section class="panel"><h2>Notifications</h2>${d.notifications&&d.notifications.length?d.notifications.map(n=>`<div class="activity-row"><span>!</span><div><strong>${esc(n.title)}</strong><small>${esc(n.message)}</small></div></div>`).join(""):"<p class=\"muted\">No notifications.</p>"}</section>`;
+}
+
+/* ---------------------------------------------------------------------------
+   Custom dropdowns.
+   The native <select> stays exactly where it was: it still submits, it still
+   runs validation, and every existing handler still reads its .value and
+   listens for its change event. What sits on top is a trigger and a listbox we
+   draw, because the open list is the one part of a select no CSS reaches. If
+   this layer never binds, the form is still the form.
+   --------------------------------------------------------------------------- */
+let selectSeq = 0;
+let openSelect = null;
+let typeBuffer = "";
+let typeTimer = null;
+
+function selectTextFor(select) {
+  const option = select.options[select.selectedIndex];
+  return option ? option.textContent.trim() : "";
+}
+
+function selectAriaLabel(select) {
+  const label = select.labels && select.labels[0];
+  if (label) {
+    const clone = label.cloneNode(true);
+    clone.querySelectorAll("select, .select-shell, .field-optional").forEach(node => node.remove());
+    const text = (clone.textContent || "").replace(/\s+/g, " ").trim();
+    if (text) return text;
+  }
+  return select.getAttribute("aria-label") || "Choose an option";
+}
+
+function syncCustomSelect(select) {
+  if (!select || !select.options) return;
+  const shell = select.closest(".select-shell");
+  if (!shell) return;
+  const trigger = shell.querySelector(".select-trigger");
+  const value = shell.querySelector(".select-value");
+  if (!trigger || !value) return;
+  value.textContent = selectTextFor(select);
+  trigger.disabled = select.disabled;
+}
+
+function closeCustomSelect(refocus) {
+  const state = openSelect;
+  if (!state) return;
+  openSelect = null;
+  window.removeEventListener("scroll", state.onScroll, true);
+  window.removeEventListener("resize", state.onResize);
+  document.removeEventListener("pointerdown", state.onOutside, true);
+  state.popup.remove();
+  state.trigger.setAttribute("aria-expanded", "false");
+  state.trigger.removeAttribute("aria-activedescendant");
+  if (refocus && document.contains(state.trigger)) state.trigger.focus();
+}
+
+function placeCustomSelect(state) {
+  const { popup, trigger } = state;
+  const rect = trigger.getBoundingClientRect();
+  const gap = 4;
+  const room = 320;
+  const below = window.innerHeight - rect.bottom - gap - 8;
+  const above = rect.top - gap - 8;
+  const openUp = below < Math.min(180, room) && above > below;
+  const height = Math.max(120, Math.min(room, openUp ? above : below));
+  popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 160) - 8))}px`;
+  popup.style.minWidth = `${Math.round(rect.width)}px`;
+  popup.style.maxHeight = `${Math.round(height)}px`;
+  if (openUp) {
+    popup.style.top = "auto";
+    popup.style.bottom = `${Math.round(window.innerHeight - rect.top + gap)}px`;
+  } else {
+    popup.style.bottom = "auto";
+    popup.style.top = `${Math.round(rect.bottom + gap)}px`;
+  }
+}
+
+function moveActive(state, step) {
+  const options = [...state.popup.querySelectorAll(".select-option")];
+  if (!options.length) return;
+  let index = state.index;
+  for (let step_ = 0; step_ < options.length; step_++) {
+    index = (index + step + options.length) % options.length;
+    if (options[index].getAttribute("aria-disabled") !== "true") break;
+  }
+  setActive(state, index);
+}
+
+function setActive(state, index) {
+  const options = [...state.popup.querySelectorAll(".select-option")];
+  if (!options[index]) return;
+  state.index = index;
+  options.forEach((option, i) => option.classList.toggle("is-active", i === index));
+  state.trigger.setAttribute("aria-activedescendant", options[index].id);
+  options[index].scrollIntoView({ block: "nearest" });
+}
+
+function chooseOption(state, index) {
+  const select = state.select;
+  const option = select.options[index];
+  if (!option || option.disabled) return;
+  const changed = select.selectedIndex !== index;
+  closeCustomSelect(true);
+  if (changed) {
+    select.selectedIndex = index;
+    syncCustomSelect(select);
+    select.dispatchEvent(new Event("input", { bubbles: true }));
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  } else {
+    syncCustomSelect(select);
+  }
+}
+
+function openCustomSelect(select, shell, trigger) {
+  closeCustomSelect(false);
+  const popup = document.createElement("div");
+  popup.className = "select-popup";
+  popup.id = `select-popup-${++selectSeq}`;
+  popup.setAttribute("role", "listbox");
+  popup.setAttribute("aria-label", selectAriaLabel(select));
+  const selectedIndex = select.selectedIndex;
+  [...select.options].forEach((option, index) => {
+    const item = document.createElement("div");
+    item.className = "select-option";
+    item.id = `${popup.id}-option-${index}`;
+    item.setAttribute("role", "option");
+    item.dataset.index = String(index);
+    item.textContent = option.textContent;
+    item.setAttribute("aria-selected", String(index === selectedIndex));
+    if (option.disabled) item.setAttribute("aria-disabled", "true");
+    popup.appendChild(item);
+  });
+  const host = select.closest("dialog[open]") || document.body;
+  host.appendChild(popup);
+  const state = {
+    select, shell, trigger, popup,
+    index: Math.max(0, selectedIndex),
+    onScroll: event => {
+      if (popup.contains(event.target)) return;
+      placeCustomSelect(state);
+    },
+    onResize: () => placeCustomSelect(state),
+    onOutside: event => {
+      if (popup.contains(event.target) || trigger.contains(event.target)) return;
+      closeCustomSelect(false);
+    },
+  };
+  openSelect = state;
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", popup.id);
+  popup.addEventListener("pointerdown", event => event.preventDefault());
+  popup.addEventListener("click", event => {
+    const item = event.target.closest(".select-option");
+    if (!item) return;
+    chooseOption(state, Number(item.dataset.index));
+  });
+  popup.addEventListener("pointermove", event => {
+    const item = event.target.closest(".select-option");
+    if (item) setActive(state, Number(item.dataset.index));
+  });
+  window.addEventListener("scroll", state.onScroll, true);
+  window.addEventListener("resize", state.onResize);
+  document.addEventListener("pointerdown", state.onOutside, true);
+  placeCustomSelect(state);
+  setActive(state, state.index);
+}
+
+function typeAhead(state, character) {
+  typeBuffer += character.toLowerCase();
+  clearTimeout(typeTimer);
+  typeTimer = setTimeout(() => { typeBuffer = ""; }, 700);
+  const options = [...state.popup.querySelectorAll(".select-option")];
+  const start = state.index + 1;
+  for (let step = 0; step < options.length; step++) {
+    const index = (start + step) % options.length;
+    const text = options[index].textContent.trim().toLowerCase();
+    if (text.startsWith(typeBuffer) && options[index].getAttribute("aria-disabled") !== "true") {
+      setActive(state, index);
+      return;
+    }
+  }
+}
+
+function bindCustomSelect(select, shell, trigger) {
+  trigger.addEventListener("click", () => {
+    if (trigger.disabled) return;
+    if (openSelect && openSelect.select === select) closeCustomSelect(true);
+    else openCustomSelect(select, shell, trigger);
+  });
+  trigger.addEventListener("keydown", event => {
+    if (trigger.disabled) return;
+    const open = openSelect && openSelect.select === select;
+    const key = event.key;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) openCustomSelect(select, shell, trigger);
+      else moveActive(openSelect, key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+    if (key === "Home" || key === "End") {
+      if (!open) return;
+      event.preventDefault();
+      const options = [...openSelect.popup.querySelectorAll(".select-option")];
+      setActive(openSelect, key === "Home" ? 0 : options.length - 1);
+      return;
+    }
+    if (key === "Enter" || key === " " || key === "Spacebar") {
+      event.preventDefault();
+      if (!open) openCustomSelect(select, shell, trigger);
+      else chooseOption(openSelect, openSelect.index);
+      return;
+    }
+    if (key === "Escape" || key === "Esc") {
+      if (!open) return;
+      event.preventDefault();
+      closeCustomSelect(true);
+      return;
+    }
+    if (key === "Tab") {
+      if (open) closeCustomSelect(false);
+      return;
+    }
+    if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      if (!open) openCustomSelect(select, shell, trigger);
+      typeAhead(openSelect, key);
+    }
+  });
+  trigger.addEventListener("blur", () => {
+    if (openSelect && openSelect.select === select) closeCustomSelect(false);
+  });
+}
+
+function enhanceCustomSelects(root) {
+  (root || document).querySelectorAll("select").forEach(select => {
+    if (select.dataset.noCustom === "true" || select.closest(".select-shell")) return;
+    const computed = getComputedStyle(select);
+    const shell = document.createElement("div");
+    shell.className = "select-shell";
+    shell.style.marginTop = computed.marginTop;
+    select.parentNode.insertBefore(shell, select);
+    shell.appendChild(select);
+    select.classList.add("select-native");
+    select.tabIndex = -1;
+    select.setAttribute("aria-hidden", "true");
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "select-trigger";
+    trigger.setAttribute("role", "combobox");
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.style.height = computed.height === "auto" ? "" : computed.height;
+    trigger.innerHTML = '<span class="select-value"></span><svg class="select-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    shell.appendChild(trigger);
+    bindCustomSelect(select, shell, trigger);
+    syncCustomSelect(select);
+  });
+  document.querySelectorAll(".select-shell select").forEach(syncCustomSelect);
+}
+
+function initCustomSelects() {
+  enhanceCustomSelects(document);
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      if (record.type === "attributes") {
+        if (record.target.tagName === "SELECT") syncCustomSelect(record.target);
+        continue;
+      }
+      record.addedNodes.forEach(node => {
+        if (node.nodeType !== 1) return;
+        if (node.matches && node.matches("select")) enhanceCustomSelects(node.parentNode || document);
+        else if (node.querySelector && node.querySelector("select")) enhanceCustomSelects(node);
+      });
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"] });
+  document.addEventListener("change", event => {
+    if (event.target instanceof HTMLSelectElement) syncCustomSelect(event.target);
+  }, true);
+  document.addEventListener("reset", () => {
+    setTimeout(() => document.querySelectorAll(".select-shell select").forEach(syncCustomSelect), 0);
+  }, true);
 }
 
 initTheme();
