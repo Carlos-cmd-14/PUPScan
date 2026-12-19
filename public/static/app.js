@@ -569,6 +569,158 @@ function renderSignup() {
   });
 }
 
+// Nav icons. One family: a 24px box, 1.8 stroke, round caps and joins, currentColor
+// for both stroke and fill, the same grid as the notification bell and the location
+// pin. Inline paths only: no icon font, no CDN, no package to pay for or to lose.
+const NAV_ICONS = {
+  dashboard: '<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>',
+  classes: '<rect x="8.5" y="3" width="12.5" height="12.5" rx="3"/><rect x="3" y="8.5" width="12.5" height="12.5" rx="3"/>',
+  sessions: '<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M9 14.6l2.1 2.1 4-4"/>',
+  reports: '<path d="M6 3.5h8.2L19 8.3v12.2a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-16a1 1 0 0 1 1-1z"/><path d="M9 16.5v-3M12 16.5v-5M15 16.5v-1.6"/>',
+  scan: '<path d="M4 8.5V6a2 2 0 0 1 2-2h2.5M15.5 4H18a2 2 0 0 1 2 2v2.5M20 15.5V18a2 2 0 0 1-2 2h-2.5M8.5 20H6a2 2 0 0 1-2-2v-2.5"/><path d="M4 12h16"/>',
+  plus: '<path d="M12 5.5v13M5.5 12h13"/>',
+  students: '<circle cx="9.2" cy="8.4" r="3.1"/><path d="M3.6 19.6c0-3 2.5-5.2 5.6-5.2s5.6 2.2 5.6 5.2"/><path d="M16.2 6.4a3 3 0 0 1 0 5.6M17.4 15c1.9.7 3 2.4 3 4.6"/>',
+  attendance: '<rect x="4.5" y="3.5" width="15" height="17" rx="3"/><path d="M9 12.4l2.2 2.2 4.2-4.4"/>',
+  feedback: '<path d="M20 12.4c0 3.5-3.6 6.4-8 6.4-1 0-2-.2-2.9-.5L4.2 20l1.5-3.1A6.5 6.5 0 0 1 4 12.4C4 8.9 7.6 6 12 6s8 2.9 8 6.4z"/>',
+  log: '<circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l3 2"/>',
+  monitoring: '<path d="M3 12h3.8l2.4-6 3.9 12 2.4-6H21"/>',
+  notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  instructors: '<circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c0-3.4 2.9-6 6.5-6s6.5 2.6 6.5 6"/>',
+  more: '<circle cx="6" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18" cy="12" r="1.4"/>',
+};
+
+const NAV_ICON_FOR = {
+  "Dashboard": "dashboard", "Students": "students", "Instructors": "instructors",
+  "Classes": "classes", "My Classes": "classes", "Attendance Sessions": "sessions",
+  "Live Attendance": "monitoring", "Monitoring": "monitoring", "Reports": "reports",
+  "My Attendance": "attendance", "Scan Attendance": "scan", "Feedback": "feedback",
+  "Notifications": "notifications", "Activity Log": "log",
+};
+
+function iconSvg(key, size) {
+  const dim = size || 24;
+  const body = NAV_ICONS[key] || NAV_ICONS.dashboard;
+  return `<svg viewBox="0 0 24 24" width="${dim}" height="${dim}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
+function navIcon(name, size) {
+  return iconSvg(NAV_ICON_FOR[name] || "dashboard", size);
+}
+
+// Five slots at 390px leaves about 74px each, so the bar uses a short label and
+// keeps the full page name for the accessible name.
+const TAB_SHORT = {
+  "Attendance Sessions": "Sessions",
+  "Live Attendance": "Live",
+  "Scan Attendance": "Scan",
+  "My Attendance": "Attendance",
+  "Activity Log": "Activity",
+};
+
+// The bottom bar: five slots. The middle one is an action, not a destination,
+// and it depends on the role: an instructor creates a session, an administrator
+// picks what to create, a student scans. Everything the bar cannot hold lives
+// behind More, which is a sheet, not a second menu in the account menu.
+const TABBAR = {
+  Administrator: {
+    left: ["Dashboard", "Students"],
+    right: ["Classes"],
+    action: { icon: "plus", label: "Create", sheet: [["Add student", "Students"], ["Add instructor", "Instructors"], ["Create class", "Classes"]] },
+    more: ["Instructors", "Monitoring", "Reports", "Activity Log"],
+  },
+  Instructor: {
+    left: ["Dashboard", "My Classes"],
+    right: ["Attendance Sessions"],
+    action: { icon: "plus", label: "Create session", short: "Create", go: "Attendance Sessions", then: "#createSession" },
+    more: ["Live Attendance", "Reports", "Feedback", "Activity Log"],
+  },
+  Student: {
+    left: ["Dashboard", "My Attendance"],
+    right: ["My Classes"],
+    action: { icon: "scan", label: "Scan attendance", short: "Scan", go: "Scan Attendance" },
+    more: ["Scan Attendance", "Feedback", "Notifications", "Activity Log"],
+  },
+};
+
+function tabItemsMarkup() {
+  const cfg = TABBAR[currentUser.role];
+  if (!cfg) return "";
+  const tab = name => `<button class="tab-item${page === name ? " active" : ""}" data-tab="${esc(name)}" aria-label="${esc(name)}"${page === name ? ' aria-current="page"' : ""}>
+      <span class="tab-icon">${navIcon(name)}</span><span class="tab-label">${esc(TAB_SHORT[name] || name)}</span></button>`;
+  const centre = cfg.action;
+  return `${cfg.left.map(tab).join("")}
+    <button class="tab-action" data-tab-action="1" aria-label="${esc(centre.label)}"${centre.sheet ? ' aria-haspopup="dialog"' : ""}>
+      <span class="tab-action-disc">${iconSvg(centre.icon, 26)}</span>
+      <span class="tab-label">${esc(centre.short || centre.label)}</span></button>
+    ${cfg.right.map(tab).join("")}
+    <button class="tab-item${cfg.more.includes(page) ? " active" : ""}" data-tab-more="1" aria-haspopup="dialog" aria-expanded="false" aria-controls="moreSheet">
+      <span class="tab-icon">${iconSvg("more", 24)}</span><span class="tab-label">More</span></button>`;
+}
+
+function tabbarMarkup() {
+  const cfg = TABBAR[currentUser.role];
+  if (!cfg) return "";
+  return `<nav class="tabbar" id="tabbar" aria-label="Main">${tabItemsMarkup()}</nav>
+  <div class="more-scrim" data-more-close="1" hidden></div>
+  <section class="more-sheet" id="moreSheet" role="dialog" aria-modal="true" aria-labelledby="moreSheetTitle" hidden>
+    <h2 id="moreSheetTitle">More</h2>
+    <div class="more-list">${cfg.more.map(name => `<button class="more-item" data-tab="${esc(name)}"><span class="more-icon">${navIcon(name, 22)}</span><span>${esc(name)}</span></button>`).join("")}</div>
+    <button class="secondary more-close" data-more-close="1">Close</button>
+  </section>`;
+}
+
+function refreshTabbar() {
+  const bar = document.querySelector("#tabbar");
+  if (bar) bar.innerHTML = tabItemsMarkup();
+}
+
+function openMoreSheet(open) {
+  const sheet = document.querySelector("#moreSheet");
+  const scrim = document.querySelector(".more-scrim");
+  const trigger = document.querySelector("[data-tab-more]");
+  if (!sheet || !scrim) return;
+  sheet.hidden = !open;
+  scrim.hidden = !open;
+  if (trigger) trigger.setAttribute("aria-expanded", String(open));
+  if (open) { const first = sheet.querySelector(".more-item"); if (first) first.focus(); }
+}
+
+function bindTabbar() {
+  document.addEventListener("click", event => {
+    const tab = event.target.closest("[data-tab]");
+    if (tab) {
+      openMoreSheet(false);
+      navigate(tab.dataset.tab);
+      return;
+    }
+    if (event.target.closest("[data-tab-more]")) { openMoreSheet(true); return; }
+    if (event.target.closest("[data-more-close]")) { openMoreSheet(false); return; }
+    const action = event.target.closest("[data-tab-action]");
+    if (action) {
+      const cfg = TABBAR[currentUser.role];
+      if (!cfg) return;
+      if (cfg.action.sheet) {
+        const sheet = document.querySelector("#moreSheet");
+        const list = sheet && sheet.querySelector(".more-list");
+        const title = sheet && sheet.querySelector("#moreSheetTitle");
+        if (list) {
+          list.innerHTML = cfg.action.sheet.map(([label, go]) => `<button class="more-item" data-tab="${esc(go)}"><span class="more-icon">${navIcon(go, 22)}</span><span>${esc(label)}</span></button>`).join("");
+        }
+        if (title) title.textContent = "Create";
+        openMoreSheet(true);
+        return;
+      }
+      if (cfg.action.go) {
+        navigate(cfg.action.go);
+        if (cfg.action.then) {
+          const target = document.querySelector(cfg.action.then);
+          if (target) target.click();
+        }
+      }
+    }
+  });
+}
+
 const navByRole = {
   Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log"],
   Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
@@ -585,12 +737,14 @@ function renderShell() {
       <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
+    ${tabbarMarkup()}
   </div>`;
   loadProfileAvatar();
   bindThemeToggles();
   bindNotifications();
   bindAvatarMenu();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
+  bindTabbar();
   window.pupscanSignOut = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
     currentUser = null;
@@ -953,6 +1107,7 @@ function navigate(name, options) {
     menuButton.setAttribute("aria-expanded","false");
   }
   playViewEnter(main, name);
+  refreshTabbar();
 }
 
 async function loadProfileAvatar() {
