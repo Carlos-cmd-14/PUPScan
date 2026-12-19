@@ -11,7 +11,6 @@ from datetime import datetime, timezone, timedelta, date
 from flask import Flask, render_template, jsonify, request, Response, send_from_directory
 from flask_login import LoginManager, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
-from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from sqlalchemy import inspect, or_, text
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -26,6 +25,7 @@ from models import (
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
+from extensions import limits_off, limiter
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
 MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
@@ -174,6 +174,14 @@ def ensure_session_pulse_column():
         connection.execute(text(
             f"ALTER TABLE {table_name} ADD COLUMN pulse_enabled BOOLEAN NOT NULL DEFAULT false"
         ))
+
+
+def pulse_rate_key():
+    """Per student, per session: one script cannot spend another's attempts."""
+    payload = request.get_json(silent=True) or {}
+    identity = current_user.get_id() if current_user.is_authenticated else get_remote_address()
+    raw = str(payload.get("ticket") or payload.get("token") or "")
+    return f"pulse|{identity}|{raw.split('.', 1)[0][:24]}"
 
 
 def record_audit(actor_id, action, details=None, *, class_id=None, session_id=None,
@@ -476,24 +484,21 @@ def active_pulse_challenge(session):
     ).order_by(PulseChallenge.id.desc()).first()
 
 
-def match_pulse_pattern(observed, pattern, tolerance_ms):
-    """Finds the challenge pattern anywhere inside what the camera reported.
+def pulse_intervals_match(observed, pattern, tolerance_ms):
+    """Compares the measured rhythm with the challenge, position by position.
 
-    Returns None when there is no run of intervals close enough. Tolerance is
-    generous on purpose: a near miss belongs in review, not in a rejection.
+    Exactly one interval per gap, in the order they happened. Nothing is
+    searched for inside a longer list: a list of candidates is an oracle, and
+    the whole point of the rhythm is that the phone has to have seen it.
+    Tolerance is generous on purpose: a near miss belongs in review, not in a
+    rejection.
     """
-    if not pattern or not observed or len(observed) < len(pattern):
-        return None
-    best = None
-    for offset in range(len(observed) - len(pattern) + 1):
-        worst = 0
-        for index, expected in enumerate(pattern):
-            worst = max(worst, abs(observed[offset + index] - expected))
-        if best is None or worst < best["error_ms"]:
-            best = {"error_ms": worst, "offset": offset}
-    if best and best["error_ms"] <= tolerance_ms:
-        return best
-    return None
+    if not pattern or not observed or len(observed) != len(pattern):
+        return False
+    return all(
+        abs(int(measured) - int(expected)) <= tolerance_ms
+        for measured, expected in zip(observed, pattern)
+    )
 
 
 def record_pulse_verification(record, result, reason, intervals=None, confidence=None,
@@ -711,7 +716,7 @@ def create_app():
         return render_template("index.html")
 
     csrf = CSRFProtect(app)
-    Limiter(key_func=get_remote_address, app=app, default_limits=["200 per minute"])
+    limiter.init_app(app)
     app.register_blueprint(auth_bp)
 
     @app.before_request
@@ -733,6 +738,31 @@ def create_app():
     @app.errorhandler(RequestEntityTooLarge)
     def request_entity_too_large(error):
         return jsonify(error="Uploads are limited to 5 MB per file"), 413
+
+    # Every response carries the same policy, set in one place so a route added
+    # later cannot quietly miss it. The pages load nothing from anywhere else.
+    @app.after_request
+    def add_security_headers(response):
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(self), camera=(self), microphone=()"
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; "
+            "style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "connect-src 'self'; worker-src 'self' blob:; media-src 'self' blob:; "
+            "object-src 'none'; base-uri 'self'; form-action 'self'; "
+            "frame-ancestors 'none'",
+        )
+        if is_production or request.is_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        return response
 
     @app.get("/")
     def index():
@@ -1706,6 +1736,7 @@ def create_app():
 
     @app.post("/api/attendance/pulse")
     @roles_required("Student")
+    @limiter.limit("5 per minute", key_func=pulse_rate_key, exempt_when=limits_off)
     def submit_pulse_report():
         d = request.get_json(silent=True) or {}
         raw = str(d.get("token", "")).strip()
@@ -1767,11 +1798,19 @@ def create_app():
             result = "unverified"
         else:
             pattern = [int(value) for value in challenge.pattern.split(",") if value]
-            if len(intervals) < app.config["PULSE_MIN_INTERVALS"]:
+            if not intervals:
+                # The camera measured nothing. That is not an attempt at the
+                # rhythm, so the challenge stays live and the student can try
+                # again without asking the instructor for a fresh one.
                 result, reason = "unverified", client_reason or "not-enough-flashes"
             else:
-                matched = match_pulse_pattern(intervals, pattern, challenge.tolerance_ms)
-                if matched:
+                # One attempt per rhythm, spent whether it matches or not. A
+                # wrong guess costs a trip back to the screen instead of
+                # another roll of the dice.
+                challenge.active = False
+                if len(intervals) != len(pattern):
+                    result, reason = "unverified", client_reason or "wrong-interval-count"
+                elif pulse_intervals_match(intervals, pattern, challenge.tolerance_ms):
                     result, reason = "verified", "pattern-matched"
                 else:
                     result, reason = "unverified", "pattern-mismatch"
@@ -1838,12 +1877,8 @@ def create_app():
                 "challenge_active": challenge is not None,
                 "flash_ms": app.config["PULSE_FLASH_MS"],
                 "result": (record.pulse.result if record is not None and record.pulse else None),
-                "challenge_issued_at": (
-                    utc_isoformat(challenge.issued_at) if challenge is not None else None
-                ),
-                "rhythm_ms": (
-                    sum(int(value) for value in challenge.pattern.split(",") if value)
-                    if challenge is not None else None
+                "challenge_expires_at": (
+                    utc_isoformat(challenge.expires_at) if challenge is not None else None
                 ),
             }
         if s.status == "ended" or (s.end_time is not None and s.end_time <= now):
@@ -2230,4 +2265,6 @@ if __name__ == "__main__":
         (app.config["TLS_CERT_FILE"], app.config["TLS_KEY_FILE"])
         if app.config["TLS_CERT_FILE"] else None
     )
-    app.run(host="0.0.0.0", port=5000, debug=True, ssl_context=ssl_context)
+    app.run(host="0.0.0.0", port=5000,
+            debug=os.environ.get("PUPSCAN_DEBUG", "").lower() in ("1", "true", "yes"),
+            ssl_context=ssl_context)
