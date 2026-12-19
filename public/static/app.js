@@ -483,7 +483,6 @@ function renderSignup() {
         <button class="primary" type="submit">Create account</button>
       </form>
       <p class="signup-prompt">Already registered? <button id="backToLogin" class="text-button" type="button">Sign in</button></p>
-      <p class="auth-note">Administrator accounts cannot be created through public sign-up.</p>
     </section>
   </main>`;
   bindPasswordToggles();
