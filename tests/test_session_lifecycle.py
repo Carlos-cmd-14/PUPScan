@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta
 os.environ["DATABASE_URL"] = "sqlite://"
 
 from app import app, db
-from models import AttendanceSession, Class, QRToken, User
+from models import AttendanceSession, Class, User
 
 
 class SessionLifecycleTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class SessionLifecycleTests(unittest.TestCase):
         self.assertEqual(session["duration_minutes"], 60)
         self.assertIsNotNone(session["expected_end"])
         with app.app_context():
-            self.assertEqual(QRToken.query.filter_by(session_id=session_id).count(), 0)
+            self.assertIsNone(db.session.get(AttendanceSession, session_id).end_time)
 
         end_response = self.client.post(f"/api/sessions/{session_id}/end", json={})
         self.assertEqual(end_response.status_code, 200)
