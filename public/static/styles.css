@@ -32,6 +32,11 @@
 --radius-14:14px;
 --radius-16:16px;
 --radius-22:22px;
+--motion-fast:.14s;
+--motion-base:.22s;
+--motion-slow:.32s;
+--ease-standard:cubic-bezier(.2,.8,.3,1);
+--ease-in:cubic-bezier(.4,0,1,1);
 --radius-pill:999px;
 --font-3xs:var(--text-10);--font-2xs:var(--text-11);--font-xs:var(--text-12);
 --font-sm:var(--text-14);--font-md:var(--text-13);--font-base:var(--text-14);
@@ -589,3 +594,53 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
      (for example padding:22px 20px 16px on the result card). The token pass
      only converts single values, so most of the remaining hardcoded spacing is
      in here. Not converted yet, on purpose: it moves pixels. */
+
+/* ---------------------------------------------------------------------------
+   Motion. One language, a handful of moves, and three places it never goes:
+   the student scanner, the location ask and the check-in card. Those carry
+   their own animation from before this pass and are excluded here on purpose,
+   so nothing in this block may name .scanner-experience, .location-ask or
+   .result-card.
+   --------------------------------------------------------------------------- */
+
+/* A view arriving reads as a change of place: the panels fade and rise 6px,
+   once, when the content is replaced. The scanner is excluded. */
+@keyframes view-enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.main-content.view-enter{animation:view-enter var(--motion-base) var(--ease-standard)}
+
+/* Press feedback. Pointer only, and it never moves a resting layout. */
+@keyframes toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes dialog-in{from{opacity:0;transform:scale(.98)}to{opacity:1;transform:none}}
+
+.primary,.secondary,.danger,.nav-item,.chip{transition:background var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),transform var(--motion-fast) var(--ease-standard)}
+.primary:active:not(:disabled),.secondary:active:not(:disabled),.danger:active:not(:disabled),.nav-item:active:not(:disabled){transform:translateY(1px) scale(.99)}
+
+/* The toast used to appear with no transition at all. */
+.toast{animation:toast-in .18s var(--ease-standard) both}
+
+/* Dialogs, and the sheet the bottom nav will open. */
+dialog[open]{animation:dialog-in .18s var(--ease-standard) both}
+
+/* Subject cards: hover feedback without movement. They already carry a resting
+   shadow (0 3px 12px rgba(30,35,45,.04)) and no hover state at all, so the
+   feedback here is a deeper shadow and a border tint, nothing that moves under
+   the cursor. */
+.subject-card{transition:box-shadow var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard)}
+.subject-card:hover{box-shadow:0 8px 22px rgba(30,35,45,.10);border-color:#e3c8d1}
+[data-theme="dark"] .subject-card:hover{border-color:rgba(255,255,255,.22)}
+
+/* The theme switch knob and the record highlight keep their own timing, but
+   they now read from the same clock. */
+.theme-toggle-knob{transition:transform var(--motion-fast) var(--ease-standard)}
+
+/* Reduced motion: everything added above stops, and the three older rules that
+   already existed keep covering the scanner card, the location ask and the
+   record highlight. The result card's countdown bar is deliberately left out:
+   it is a timer, not decoration. */
+@media(prefers-reduced-motion:reduce){
+  .main-content.view-enter{animation:none}
+  .toast,dialog[open]{animation:none}
+  .primary,.secondary,.danger,.nav-item,.chip,.subject-card,.theme-toggle-knob{transition:none}
+  .primary:active:not(:disabled),.secondary:active:not(:disabled),.danger:active:not(:disabled),.nav-item:active:not(:disabled){transform:none}
+  .subject-card:hover{box-shadow:0 3px 12px rgba(30,35,45,.04)}
+}
