@@ -238,8 +238,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 [data-theme="dark"] .app-shell .stat-card,[data-theme="dark"] .app-shell .panel,[data-theme="dark"] .app-shell .subject-card{background:rgba(52,29,35,.66);border-color:rgba(255,255,255,.12);box-shadow:0 14px 34px rgba(0,0,0,.42),inset 0 1px 0 rgba(255,255,255,.07)}
 [data-theme="dark"] .app-shell .sidebar{background:rgba(38,20,26,.72);border-right-color:rgba(255,255,255,.09)}
 [data-theme="dark"] .app-shell .topbar{background:rgba(24,13,17,.78);border-bottom-color:rgba(255,255,255,.09)}
-[data-theme="dark"] .sidebar-legal a{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.12);color:#F2A6B2}
-[data-theme="dark"] .sidebar-legal a:hover{background:rgba(224,58,78,.16);border-color:rgba(224,58,78,.42)}
+[data-theme="dark"] .sidebar-legal{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.09)}
+[data-theme="dark"] .sidebar-legal a{background:transparent;border:0;color:#E7DEE1}
+[data-theme="dark"] .sidebar-legal a:hover,[data-theme="dark"] .sidebar-legal a:focus-visible{background:rgba(224,58,78,.18);color:#FF9DA9}
+[data-theme="dark"] .sidebar-theme .theme-toggle{color:#E7DEE1}
 [data-theme="dark"] .dashboard-note{background:rgba(224,58,78,.10);border-color:rgba(224,58,78,.30);color:var(--ink)}
 [data-theme="dark"] .dashboard-note strong{color:#FF8C9C}
 [data-theme="dark"] .dashboard-note span{color:var(--muted)}
