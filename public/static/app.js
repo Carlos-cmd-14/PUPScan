@@ -532,13 +532,14 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy" target="_blank" rel="noopener">Data Policy</a><a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><div class="avatar">${esc(initials(currentUser.name))}</div><div><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Administrator" ? '<a class="export-link" href="/api/reports/csv">Export CSV</a>' : ""}${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><button id="logoutButton">Logout</button><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
   </div>`;
   loadProfileAvatar();
   bindThemeToggles();
   bindNotifications();
+  bindAvatarMenu();
   document.querySelectorAll("[data-page]").forEach(button => button.addEventListener("click", () => navigate(button.dataset.page)));
   document.querySelector("#logoutButton").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
@@ -693,6 +694,75 @@ function bindNotifications() {
     });
   }
   loadNotifications(true);
+}
+
+// On a phone the header has no room for the name, and a bare Logout next to the
+// avatar is the easiest accidental tap in the app. The avatar opens a small
+// account menu there. Desktop keeps the name at a glance and never opens it.
+let avatarMenuOpen = false;
+let avatarMenuDocBound = false;
+
+function avatarMenuMarkup() {
+  return `<div class="avatar-menu-head"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div>
+    <button type="button" class="avatar-menu-item" role="menuitem" data-avatar-action="profile">Edit Profile</button>
+    <div class="avatar-menu-divider" role="separator"></div>
+    <button type="button" class="avatar-menu-item avatar-menu-quiet" role="menuitem" data-avatar-action="logout">Logout</button>`;
+}
+
+function openAvatarMenu() {
+  const menu = document.querySelector("#avatarMenu");
+  const button = document.querySelector("#avatarButton");
+  if (!menu || !button) return;
+  avatarMenuOpen = true;
+  menu.innerHTML = avatarMenuMarkup();
+  menu.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  menu.querySelectorAll("[data-avatar-action]").forEach(item => {
+    item.onclick = () => {
+      const action = item.dataset.avatarAction;
+      closeAvatarMenu(true);
+      if (action === "profile") navigate("Edit Profile");
+      else if (action === "logout") document.querySelector("#logoutButton").click();
+    };
+  });
+  const first = menu.querySelector("[data-avatar-action]");
+  if (first) first.focus();
+}
+
+function closeAvatarMenu(returnFocus) {
+  const menu = document.querySelector("#avatarMenu");
+  const button = document.querySelector("#avatarButton");
+  if (!menu || !button) return;
+  avatarMenuOpen = false;
+  menu.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+  if (returnFocus) button.focus();
+}
+
+function bindAvatarMenu() {
+  const button = document.querySelector("#avatarButton");
+  avatarMenuOpen = false;
+  if (!button) return;
+  button.onclick = event => {
+    event.stopPropagation();
+    if (!window.matchMedia("(max-width: 680px)").matches) return;
+    if (avatarMenuOpen) closeAvatarMenu(true);
+    else openAvatarMenu();
+  };
+  if (!avatarMenuDocBound) {
+    avatarMenuDocBound = true;
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && avatarMenuOpen) {
+        event.preventDefault();
+        closeAvatarMenu(true);
+      }
+    });
+    document.addEventListener("click", event => {
+      if (!avatarMenuOpen) return;
+      if (event.target.closest && event.target.closest(".user-menu")) return;
+      closeAvatarMenu(false);
+    });
+  }
 }
 
 function openNotificationTarget(button) {
