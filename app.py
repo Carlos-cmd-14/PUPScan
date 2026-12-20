@@ -587,6 +587,29 @@ def record_pulse_verification(record, result, reason, intervals=None, confidence
     return verification
 
 
+def checkin_measurements(record):
+    """The numbers a student is shown after a check-in.
+
+    Only what the system actually stored: a distance that was never captured
+    stays None, and the interface says so instead of printing a zero.
+    """
+    check = record.location_check
+    session = record.session
+    return {
+        "distance_meters": round(check.distance_meters, 1)
+        if check is not None and check.distance_meters is not None else None,
+        "accuracy_meters": round(check.accuracy_meters, 1)
+        if check is not None and check.accuracy_meters is not None else None,
+        "location_result": check.result if check is not None else None,
+        "recorded_at": utc_isoformat(record.recorded_at),
+        "session": {
+            "title": session.title,
+            "class": session.class_.name,
+            "section": session.class_.section,
+        } if session is not None else None,
+    }
+
+
 def apply_location_review(record, decision, actor_id):
     old_status = record.status
     if decision == "allow":
@@ -1933,8 +1956,26 @@ def create_app():
             return jsonify(error="This session does not use pulse confirmation",
                            reason="pulse_not_enabled"), 409
         if record.pulse is not None and record.pulse.result == "verified":
+            # A repeat attempt on a record that already matched. The gaps come
+            # from what was stored, not from a fresh assumption.
+            stored_challenge = (
+                db.session.get(PulseChallenge, record.pulse.challenge_id)
+                if record.pulse.challenge_id else None
+            )
+            matched = expected = None
+            if stored_challenge is not None and record.pulse.intervals:
+                stored_pattern = [int(value) for value in stored_challenge.pattern.split(",") if value]
+                stored_intervals = [int(value) for value in record.pulse.intervals.split(",") if value]
+                expected = len(stored_pattern)
+                if len(stored_intervals) == len(stored_pattern):
+                    matched = sum(
+                        1 for measured, want in zip(stored_intervals, stored_pattern)
+                        if abs(measured - want) <= stored_challenge.tolerance_ms
+                    )
             return jsonify(result="verified", reason=record.pulse.reason,
-                           status=record.status), 200
+                           status=record.status, gaps_matched=matched,
+                           gaps_expected=expected,
+                           **checkin_measurements(record)), 200
         attempts = db.session.query(AuditLog).join(
             AuditLogScope, AuditLogScope.audit_log_id == AuditLog.id
         ).filter(
@@ -1963,6 +2004,8 @@ def create_app():
             confidence = None
         client_reason = str(d.get("reason", "")).strip()[:60] or None
 
+        gaps_matched = None
+        gaps_expected = None
         challenge = active_pulse_challenge(s)
         if challenge is None:
             reason = client_reason or "no-active-challenge"
@@ -1971,6 +2014,7 @@ def create_app():
             result = "unverified"
         else:
             pattern = [int(value) for value in challenge.pattern.split(",") if value]
+            gaps_expected = len(pattern)
             if not intervals:
                 # The camera measured nothing. That is not an attempt at the
                 # rhythm, so the challenge stays live and the student can try
@@ -1981,6 +2025,11 @@ def create_app():
                 # wrong guess costs a trip back to the screen instead of
                 # another roll of the dice.
                 challenge.active = False
+                if len(intervals) == len(pattern):
+                    gaps_matched = sum(
+                        1 for measured, expected in zip(intervals, pattern)
+                        if abs(int(measured) - int(expected)) <= challenge.tolerance_ms
+                    )
                 if len(intervals) != len(pattern):
                     result, reason = "unverified", client_reason or "wrong-interval-count"
                 elif pulse_intervals_match(intervals, pattern, challenge.tolerance_ms):
@@ -1998,7 +2047,10 @@ def create_app():
                      f"Session {s.id}: {result} ({reason})",
                      class_id=s.class_id, session_id=s.id, subject_user_id=current_user.id)
         db.session.commit()
-        return jsonify(result=result, reason=reason, status=record.status), 200
+        db.session.refresh(record)
+        return jsonify(result=result, reason=reason, status=record.status,
+                       gaps_matched=gaps_matched, gaps_expected=gaps_expected,
+                       **checkin_measurements(record)), 200
 
     @app.post("/api/sessions/<int:session_id>/end")
     @roles_required("Instructor")
@@ -2159,9 +2211,11 @@ def create_app():
                      f"Session {s.id}: {status} ({location_result})",
                      class_id=s.class_id, session_id=s.id, subject_user_id=current_user.id)
         db.session.commit()
-        return jsonify(ok=True, status=status, location_result=location_result,
+        db.session.refresh(record)
+        return jsonify(ok=True, status=status,
                        pulse_required=bool(s.pulse_enabled),
-                       distance_meters=round(distance, 1) if distance is not None else None)
+                       radius_meters=app.config["GEOFENCE_RADIUS_METERS"],
+                       **checkin_measurements(record))
 
     @app.post("/api/sessions/<int:session_id>/attendance")
     @roles_required("Instructor")
