@@ -2,7 +2,7 @@ from functools import wraps
 import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
-from extensions import forwarded_client_address, limits_off, limiter
+from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
 from models import apply_name_split, db, User, AuditLog, LegalConsent
 
 auth_bp = Blueprint("auth", __name__)
@@ -145,6 +145,7 @@ def logout():
 
 
 @auth_bp.get("/api/session")
+@limiter.limit(SHELL_LIMIT)
 def session_info():
     if not current_user.is_authenticated:
         return jsonify(authenticated=False), 200
