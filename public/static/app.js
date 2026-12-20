@@ -493,9 +493,8 @@ function renderSignup() {
   app.innerHTML = `<main class="login-page">
     <section class="login-card">
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
-      <h1>Create your account</h1><p>Sign up as a student or instructor</p>
+      <h1>Create your account</h1><p>Student accounts are created here. Instructor accounts are added by an administrator.</p>
       <form id="signupForm">
-        <label>Account type<select name="role" id="signupRole" required><option value="Student">Student</option><option value="Instructor">Instructor</option></select></label>
         <label>Full name<input name="name" autocomplete="name" maxlength="120" required></label>
         <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="80" required></label>
         <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
@@ -516,13 +515,6 @@ function renderSignup() {
     </section>
   </main>`;
   bindPasswordToggles();
-  const roleSelect=document.querySelector("#signupRole");
-  const studentId=document.querySelector("#signupStudentId");
-  roleSelect.addEventListener("change",()=>{
-    const isStudent=roleSelect.value==="Student";
-    document.querySelector("#studentIdField").classList.toggle("hidden",!isStudent);
-    studentId.required=isStudent;
-  });
   // Put back what they had typed before they went to read the terms.
   const draft = readSignupDraft();
   const form = document.querySelector("#signupForm");
@@ -530,10 +522,6 @@ function renderSignup() {
     const input = form.elements[field];
     if (input) input.value = draft[field];
   });
-  if (form.elements.role && form.elements.role.value !== "Student") {
-    document.querySelector("#studentIdField").classList.add("hidden");
-    document.querySelector("#signupStudentId").required = false;
-  }
   form.addEventListener("input", () => saveSignupDraft(form));
   form.addEventListener("change", () => saveSignupDraft(form));
 
@@ -1604,7 +1592,16 @@ async function renderUsers(main, role) {
       button.dataset.toggle=String(user.id);
       button.dataset.active=String(user.active);
       button.textContent=user.active?"Deactivate":"Activate";
-      row.lastElementChild.replaceChildren(button);
+      const remove=document.createElement("button");
+      remove.type="button";
+      remove.className="quiet-action";
+      remove.dataset.removeUser=String(user.id);
+      remove.textContent="Remove";
+      remove.setAttribute("aria-label",`Remove ${user.name}`);
+      const actions=document.createElement("div");
+      actions.className="row-actions";
+      actions.append(button,remove);
+      row.lastElementChild.replaceChildren(actions);
     });
     userPager.innerHTML = rows.length <= USER_PAGE_SIZE ? "" : `<span class="list-pager-count">Showing ${start + 1}–${start + shown.length} of ${rows.length}</span>
       <div class="list-pager-actions"><button type="button" class="secondary" id="userPrev"${page === 1 ? " disabled" : ""}>Previous</button>
@@ -1623,6 +1620,19 @@ async function renderUsers(main, role) {
     try { await api("/api/users",{method:"POST",body:JSON.stringify(d)}); dialog.close(); toast(`${role} account created`, "success"); renderUsers(main,role); } catch(e){toast(e.message);}
   };
   userTable.addEventListener("click", async event => {
+    const removeButton=event.target.closest("[data-remove-user]");
+    if(removeButton){
+      const user=users.find(u=>String(u.id)===removeButton.dataset.removeUser);
+      const label=user?`${user.name} (${user.username})`:"this account";
+      if(!confirm(`Remove ${label}? An account with attendance records or enrolled classes is deactivated instead, so its records stay readable. An account with neither is deleted for good.`))return;
+      removeButton.disabled=true;
+      try{
+        const result=await api(`/api/users/${removeButton.dataset.removeUser}`,{method:"DELETE"});
+        toast(result.deleted?"Account deleted":"Account deactivated - it holds records","success");
+        renderUsers(main,role);
+      }catch(error){removeButton.disabled=false;toast(error.message);}
+      return;
+    }
     const b=event.target.closest("[data-toggle]");
     if(!b)return;
     const active = b.dataset.active !== "true";
@@ -1724,6 +1734,9 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
         : isAdministrator
           ? `<span class="chip">${course.students} students</span><button class="secondary" data-enroll="${course.id}">Enroll student</button>${reviewButton}`
           : `<span class="chip">${course.students} students</span>${reviewButton}`;
+      const removeButton = isStudent
+        ? ""
+        : `<button class="quiet-action" data-remove-class="${course.id}">Remove</button>`;
       return `<article class="subject-card">
         <div class="subject-card-banner"><span>${esc(subjectInitials(course.name))}</span><small>${esc(course.year_level || "Other")}</small></div>
         <div class="subject-card-content"><h3>${esc(course.name)}</h3>
@@ -1731,7 +1744,7 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
           <p><strong>Instructor</strong> ${esc(course.instructor || "Unassigned")}</p>
           <p class="subject-schedule">${esc(course.schedule || "Schedule not set")}${course.room ? ` · ${esc(course.room)}` : ""}</p>
           ${!isStudent && isAdministrator ? `<p class="subject-student-count">${course.students} students enrolled</p>` : ""}
-        </div><div class="subject-card-footer">${action}</div>
+        </div><div class="subject-card-footer">${action}${removeButton}</div>
       </article>`;
     };
 
@@ -1762,6 +1775,22 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
         try {
           await api(`/api/classes/${button.dataset.join}/join`, { method: "POST", body: "{}" });
           toast("Enrollment request sent for instructor approval", "info");
+          renderClasses(main);
+        } catch (error) {
+          toast(error.message);
+          button.disabled = false;
+        }
+      };
+    });
+    results.querySelectorAll("[data-remove-class]").forEach(button => {
+      button.onclick = async () => {
+        const course = filtered.find(c => String(c.id) === button.dataset.removeClass);
+        const name = course ? course.name : "this class";
+        if (!confirm(`Remove ${name}? A class with sessions or attendance records is archived instead: it leaves the lists and cannot be joined or started, and its records stay readable in reports. A class with no records is deleted for good.`)) return;
+        button.disabled = true;
+        try {
+          const result = await api(`/api/classes/${button.dataset.removeClass}`, { method: "DELETE" });
+          toast(result.archived ? "Class archived - its records stay in reports" : "Class deleted", "success");
           renderClasses(main);
         } catch (error) {
           toast(error.message);
@@ -1916,9 +1945,10 @@ async function renderSessions(main, liveOnly=false) {
   const sessions = await api("/api/sessions",{method:"GET"});
   const classes = await api("/api/classes",{method:"GET"});
   const visible = liveOnly ? sessions.filter(s=>s.status==="active") : sessions;
+  const canRemove = currentUser.role === "Instructor";
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Start a session</button>':""}</div>
     ${visible.length ? visible.map(s=>`<article class="session-row"><div><strong>${esc(s.title)}</strong><small>${esc(s.class)} · ${esc(s.section)} · ${esc(s.session_date)} · ${esc(s.status)}</small></div>
-      ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip ${s.status==="active"?"green":s.status==="draft"?"amber":""}">${esc(s.status)}</span><button class="quiet-action" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
+      ${s.status==="draft"?`<div class="session-actions"><button class="primary" data-start="${s.id}">Review & start</button>${canRemove?`<button class="quiet-action" data-remove-session="${s.id}">Remove</button>`:""}</div>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip ${s.status==="active"?"green":s.status==="draft"?"amber":""}">${esc(s.status)}</span><button class="quiet-action" data-reopen="${s.id}">Reopen</button>${canRemove?`<button class="quiet-action" data-remove-session="${s.id}">Remove</button>`:""}</div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
     ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Start an attendance session</h2>
       <div id="sessionSummary" class="session-summary" hidden></div>
       <div id="sessionFields">
@@ -2008,6 +2038,12 @@ async function renderSessions(main, liveOnly=false) {
     const s=sessions.find(x=>x.id===Number(b.dataset.start));
     if(!confirm(`Start "${s.title}" now? The QR token will become active immediately.`))return;
     try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
+  });
+  document.querySelectorAll("[data-remove-session]").forEach(b=>b.onclick=async()=>{
+    const s=sessions.find(x=>x.id===Number(b.dataset.removeSession));
+    if(!confirm(`Remove "${s.title}" on ${s.session_date}? A session with attendance records cannot be deleted, so its records stay.`))return;
+    b.disabled=true;
+    try{await api(`/api/sessions/${b.dataset.removeSession}`,{method:"DELETE"});toast("Session deleted","success");renderSessions(main,liveOnly);}catch(e){b.disabled=false;toast(e.message);}
   });
   document.querySelectorAll("[data-monitor]").forEach(b=>b.onclick=()=>renderLiveMonitor(main,Number(b.dataset.monitor)));
   document.querySelectorAll("[data-reopen]").forEach(b=>b.onclick=async()=>{
@@ -2947,7 +2983,7 @@ function reportRangeLabel(from, to) {
 
 async function renderReports(main, prefill) {
   const [classes,sessions]=await Promise.all([
-    api("/api/classes",{method:"GET"}),
+    api("/api/classes?include_archived=1",{method:"GET"}),
     api("/api/sessions",{method:"GET"}),
   ]);
   main.innerHTML=`<section class="report-hero">
@@ -2960,7 +2996,8 @@ async function renderReports(main, prefill) {
         <form id="reportForm" class="report-form">
           <label>Subject name<select name="class_id" id="reportClass" required>
             <option value="">Select a subject</option>
-            ${classes.map(course=>`<option value="${course.id}">${esc(course.name)} · ${esc(course.section)}</option>`).join("")}
+            ${classes.filter(course=>!course.archived).map(course=>`<option value="${course.id}">${esc(course.name)} · ${esc(course.section)}</option>`).join("")}
+            ${classes.some(course=>course.archived)?`<optgroup label="Archived subjects">${classes.filter(course=>course.archived).map(course=>`<option value="${course.id}">${esc(course.name)} · ${esc(course.section)} (archived)</option>`).join("")}</optgroup>`:""}
           </select></label>
           <div class="form-grid report-range">
             <label>From<input name="from" id="reportFrom" type="date" value="${localDateValue()}"></label>
