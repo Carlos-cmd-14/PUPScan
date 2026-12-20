@@ -75,6 +75,7 @@ select,.login-card select,.panel select,.subject-toolbar select,dialog select{pa
    competing with it: a quiet text action with the count inside the label. */
 .quiet-action{border:0;background:transparent;color:var(--burgundy);font-size:var(--text-12);font-weight:700;padding:6px 2px;border-radius:var(--radius-6)}
 .quiet-action:hover{background:var(--burgundy-soft)}
+.row-actions{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-10);flex-wrap:wrap}
 [data-theme="dark"] .quiet-action{color:#FF9DA9}
 [data-theme="dark"] .quiet-action:hover{background:rgba(224,58,78,.18)}
 .enrollment-request-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-16);padding:14px 0;border-top:1px solid var(--line)}.enrollment-request-row:first-child{border-top:0}.enrollment-request-row strong,.enrollment-request-row small{display:block}.enrollment-request-row small{margin-top:5px;color:var(--muted);font-size:var(--text-12)}.enrollment-request-actions{display:flex;gap:var(--space-8);flex-wrap:wrap}
