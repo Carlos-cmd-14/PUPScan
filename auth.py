@@ -84,11 +84,12 @@ def signup():
     username = str(data.get("username", "")).strip()
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
-    role = str(data.get("role", "")).strip()
+    # Signup always creates a Student. The role is never taken from the request:
+    # an instructor account is made by an administrator, so a stranger holding
+    # the link cannot grant themselves a class and a roster.
+    role = "Student"
     student_id = str(data.get("student_id", "")).strip() or None
 
-    if role not in ("Student", "Instructor"):
-        return jsonify(error="Choose Student or Instructor. Administrator accounts cannot self-register."), 400
     if not name or len(name) > 120:
         return jsonify(error="Name is required and must be 120 characters or fewer"), 400
     if len(username) < 3 or len(username) > 80:
