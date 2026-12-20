@@ -2572,7 +2572,7 @@ function renderScanner(main) {
     </section>
     <div class="scanner-grid">
       <section class="camera-panel">
-        <div class="camera-panel-head"><div><span class="hero-eyebrow">QR check-in</span><h2>Attendance scanner</h2></div><span class="chip">Camera off</span></div>
+        <div class="camera-panel-head"><div><span class="hero-eyebrow">QR check-in</span><h2>Attendance scanner</h2></div><span id="scanStatusChip" class="chip" data-state="off">Camera off</span></div>
         <div class="scanner-viewport"><div class="scanner-frame">
           <div id="scannerPlaceholder" class="scanner-placeholder" aria-hidden="true"><span>QR</span><small>Your camera view will appear here</small></div>
           <div id="qrReader"></div>
@@ -2586,11 +2586,44 @@ function renderScanner(main) {
     </div>
   </div>`;
   let scanInProgress=false;
+  let stoppingCamera=false;
+  const chip=document.querySelector("#scanStatusChip");
+  const placeholder=document.querySelector("#scannerPlaceholder");
+  const button=document.querySelector("#startScanner");
+  const message=document.querySelector("#scanMessage");
 
-  document.querySelector("#startScanner").onclick=async event=>{
-    const button=event.currentTarget;
-    const message=document.querySelector("#scanMessage");
+  // The chip, the message and the button all describe the same camera, so they
+  // are written from one place. States: off, starting, on, denied, error.
+  const CAMERA_CHIP={
+    off:{label:"Camera off",tone:""},
+    starting:{label:"Camera starting…",tone:"amber"},
+    on:{label:"Camera on",tone:"green"},
+    denied:{label:"Camera denied",tone:"red"},
+    error:{label:"Camera error",tone:"red"},
+  };
+  function setCameraState(state){
+    const next=CAMERA_CHIP[state]||CAMERA_CHIP.off;
+    chip.textContent=next.label;
+    chip.dataset.state=state;
+    chip.className=next.tone?`chip ${next.tone}`:"chip";
+  }
+  async function stopCamera(){
+    // stop() ends the tracks, which fires the "ended" listener below; the flag
+    // keeps that listener from treating our own shutdown as the camera dying.
+    stoppingCamera=true;
+    if(scanner){
+      try{await scanner.stop();}catch(e){/* the camera may already be stopped */}
+      try{await scanner.clear();}catch(e){/* nothing left on screen to clear */}
+      scanner=null;
+    }
+    stoppingCamera=false;
+    placeholder.classList.remove("hidden");
+    setCameraState("off");
+  }
+
+  button.onclick=async event=>{
     button.disabled=true;
+    button.textContent="Starting camera…";
 
     if (!attendanceLocationAsked) {
       attendanceLocationAsked = true;
@@ -2612,6 +2645,7 @@ function renderScanner(main) {
       }
     }
     message.textContent="Checking camera access… respond to any browser permission prompt.";
+    setCameraState("starting");
     try {
       if(!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         throw new Error("Camera access requires HTTPS or localhost. Open PUPScan at http://127.0.0.1:5000 and allow camera permission.");
@@ -2643,9 +2677,7 @@ function renderScanner(main) {
               ? await watchPulseRhythm({video:liveVideo,token,status:message,flashMs:350})
               : await reportFailure(token,"camera-unavailable");
             message.textContent=pulseResultText(pulseResult);
-            await scanner.stop();
-            await scanner.clear();
-            scanner=null;
+            await stopCamera();
             button.disabled=true;
             button.textContent="Attendance submitted";
             return;
@@ -2654,9 +2686,7 @@ function renderScanner(main) {
             ? `Attendance submitted for instructor review (location ${result.location_result}).`
             : `Attendance recorded: ${result.status} (location verified).`;
           message.textContent=locationError?`${resultMessage} ${locationError}`:resultMessage;
-          await scanner.stop();
-          await scanner.clear();
-          scanner=null;
+          await stopCamera();
           button.disabled=true;
           button.textContent="Attendance submitted";
         } catch(e) {
@@ -2667,16 +2697,44 @@ function renderScanner(main) {
       document.querySelector("#scannerPlaceholder").classList.add("hidden");
       message.textContent=`Camera ready${camera.label?`: ${camera.label}`:""}. Point it at the instructor’s active QR code.`;
       button.textContent="Camera started";
+      setCameraState("on");
+      // The phone can take the camera away without telling the page: another app
+      // opens it, the screen locks, the tab is backgrounded too long. When that
+      // happens the chip must stop claiming the camera is on.
+      const liveVideo=document.querySelector("#qrReader video");
+      const liveTracks=liveVideo&&liveVideo.srcObject?liveVideo.srcObject.getVideoTracks():[];
+      liveTracks.forEach(track=>track.addEventListener("ended",()=>{
+        if(stoppingCamera||scanInProgress)return;
+        stopCamera();
+        button.disabled=false;
+        button.textContent="Start camera";
+        message.textContent="The camera stopped. Start it again when your instructor’s code is on screen.";
+      }));
     } catch(e) {
+      // A start that failed halfway can leave a scanner object holding the
+      // reader element, which makes the next attempt throw before it reaches
+      // the camera. Clear it, without touching the chip: the reason below is
+      // what the chip should say.
+      stoppingCamera=true;
+      if(scanner){
+        try{await scanner.stop();}catch(stopError){/* it never started */}
+        try{await scanner.clear();}catch(clearError){/* nothing on screen to clear */}
+        scanner=null;
+      }
+      stoppingCamera=false;
       const errorName=e.name||"";
       if(errorName==="NotAllowedError"||errorName==="PermissionDeniedError") {
         message.textContent="Camera permission was denied. Allow camera access for this site in your browser settings, then try again.";
+        setCameraState("denied");
       } else if(errorName==="NotFoundError"||errorName==="DevicesNotFoundError") {
         message.textContent="No camera was detected. Connect or enable a camera, then try again.";
+        setCameraState("error");
       } else if(errorName==="NotReadableError"||errorName==="TrackStartError") {
         message.textContent="The camera is busy in another app or tab. Close other camera apps and try again.";
+        setCameraState("error");
       } else {
         message.textContent=e.message||"Unable to start the camera. Check browser permissions and try again.";
+        setCameraState("error");
       }
       button.disabled=false;
       button.textContent="Try camera again";
