@@ -84,12 +84,13 @@ class RateLimitKeyTests(unittest.TestCase):
         self.assertEqual(burst * 4, 480)
 
     def test_one_address_still_meets_the_ceiling(self):
+        # The app shell is deliberately generous; everything behind it is not.
         client = app.test_client()
         address = "198.51.100.99"
-        codes = [client.get("/api/csrf", headers={"X-Forwarded-For": address}).status_code
+        codes = [client.get("/api/classes", headers={"X-Forwarded-For": address}).status_code
                  for _ in range(210)]
         self.assertIn(429, codes)
-        self.assertEqual(codes[0], 200)
+        self.assertNotEqual(codes[0], 429)
 
     def test_two_users_behind_one_address_do_not_trip_each_other(self):
         first = self.client_for("student1", "203.0.113.50")
@@ -105,6 +106,26 @@ class RateLimitKeyTests(unittest.TestCase):
                  for _ in range(210)]
         self.assertIn(429, codes)
         self.assertEqual(quiet.get("/api/dashboard", headers={"X-Forwarded-For": "203.0.113.51"}).status_code, 200)
+
+    def test_a_hundred_students_behind_one_address_can_load_the_app(self):
+        # A class on campus wifi shares one address. Each student loads the page,
+        # its two scripts and the two calls the first paint makes, before anyone
+        # signs in. That is six requests each, six hundred from one address.
+        address = "203.0.113.120"
+        client = app.test_client()
+        for _ in range(100):
+            self.assertEqual(client.get("/", headers={"X-Forwarded-For": address}).status_code, 200)
+            for path in ("/static/app.js", "/static/styles.css", "/api/csrf", "/api/session"):
+                response = client.get(path, headers={"X-Forwarded-For": address})
+                self.assertNotEqual(response.status_code, 429, path)
+
+    def test_the_shell_ceiling_still_exists(self):
+        # Generous is not unlimited: the same address cannot pull the shell forever.
+        address = "203.0.113.121"
+        client = app.test_client()
+        codes = [client.get("/api/csrf", headers={"X-Forwarded-For": address}).status_code
+                 for _ in range(3100)]
+        self.assertIn(429, codes)
 
     def test_the_login_endpoint_stays_tight_for_one_address(self):
         client = app.test_client()
