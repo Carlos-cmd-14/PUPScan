@@ -2,8 +2,7 @@ from functools import wraps
 import re
 from flask import Blueprint, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
-from flask_limiter.util import get_remote_address
-from extensions import limits_off, limiter
+from extensions import forwarded_client_address, limits_off, limiter
 from models import apply_name_split, db, User, AuditLog, LegalConsent
 
 auth_bp = Blueprint("auth", __name__)
@@ -46,7 +45,7 @@ def login_rate_key():
     """
     payload = request.get_json(silent=True) or {}
     identifier = str(payload.get("username", "")).strip().lower()[:80]
-    return f"login|{get_remote_address()}|{identifier}"
+    return f"login|{forwarded_client_address()}|{identifier}"
 
 
 @auth_bp.post("/api/login")
