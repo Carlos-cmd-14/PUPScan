@@ -77,6 +77,10 @@ class Class(db.Model):
     room = db.Column(db.String(60))
     schedule = db.Column(db.String(120))
     instructor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    # A class that already holds attendance is archived, never erased: it leaves
+    # every list and enrolment view, but its sessions and records stay readable.
+    archived = db.Column(db.Boolean, default=False, nullable=False)
+    archived_at = db.Column(db.DateTime)
     instructor = db.relationship(
         "User",
         back_populates="instructor_classes",
