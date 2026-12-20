@@ -8,6 +8,14 @@ from flask_login import current_user
 from flask_limiter import Limiter
 
 
+# The app shell is what a class hits before anyone signs in: one page, four
+# assets and two small API calls per student, all arriving from one campus NAT
+# address. The general default is per address for anonymous traffic, so it has
+# to be generous enough for a hundred students opening the app at once. Tight
+# limits stay where brute force lives: login and password.
+SHELL_LIMIT = "3000 per minute"
+
+
 def limits_off():
     """The test client fires far more requests than a browser ever would."""
     return bool(current_app.testing)
