@@ -21,11 +21,12 @@ class EmailValidationTests(unittest.TestCase):
         self.client = app.test_client()
 
     def signup_data(self, email):
+        # Signup only makes student accounts now, so a student ID is required.
         return {
-            "role": "Instructor",
-            "name": "Test Instructor",
-            "username": "test-instructor",
+            "name": "Test Student",
+            "username": "test-student",
             "email": email,
+            "student_id": "2026-00009",
             "password": "password1",
             "agree_to_policy": True,
         }
@@ -126,6 +127,7 @@ class EmailValidationTests(unittest.TestCase):
         self.login_admin()
         create_response = self.client.post("/api/users", json={
             **self.signup_data("miggy@example.com"),
+            "role": "Instructor",
             "username": "managed-instructor",
         })
         self.assertEqual(create_response.status_code, 201)
