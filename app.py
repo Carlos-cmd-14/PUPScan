@@ -11,7 +11,6 @@ from datetime import datetime, timezone, timedelta, date
 from flask import Flask, render_template, jsonify, request, Response, send_from_directory, abort, redirect, url_for, has_request_context
 from flask_login import LoginManager, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
-from flask_limiter.util import get_remote_address
 from sqlalchemy import func, inspect, or_, text
 from werkzeug.exceptions import RequestEntityTooLarge
 import qrcode
@@ -25,7 +24,7 @@ from models import (
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
-from extensions import limits_off, limiter
+from extensions import forwarded_client_address, limits_off, limiter
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
 MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
@@ -246,7 +245,7 @@ def ensure_session_pulse_column():
 def pulse_rate_key():
     """Per student, per session: one script cannot spend another's attempts."""
     payload = request.get_json(silent=True) or {}
-    identity = current_user.get_id() if current_user.is_authenticated else get_remote_address()
+    identity = current_user.get_id() if current_user.is_authenticated else forwarded_client_address()
     raw = str(payload.get("ticket") or payload.get("token") or "")
     return f"pulse|{identity}|{raw.split('.', 1)[0][:24]}"
 
