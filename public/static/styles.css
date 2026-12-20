@@ -840,3 +840,67 @@ th{background:var(--warm-tint)}
 [data-theme="light"] .toast{box-shadow:0 12px 30px rgba(35,18,25,.16)}
 [data-theme="light"] .select-popup{background:#fff;border-color:var(--glass-line);box-shadow:var(--shadow-pop)}
 [data-theme="light"] .nav-item:hover,[data-theme="light"] .nav-item.active{box-shadow:inset 0 0 0 1px rgba(140,29,64,.06)}
+
+/* ---------------------------------------------------------------
+   Inline alert. A note that belongs to the page it sits on: one
+   row in the content flow, an icon, a single line of copy and the
+   action inside the row. It replaced the tinted banner strip,
+   which read as an advertisement and got skipped.
+   --------------------------------------------------------------- */
+.inline-alert{display:flex;align-items:center;gap:var(--space-12);margin:0 0 18px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--radius-12);background:var(--card);box-shadow:0 1px 2px rgba(35,18,25,.04)}
+.inline-alert-icon{display:grid;flex:0 0 32px;width:32px;height:32px;place-items:center;border-radius:var(--radius-8);background:var(--burgundy-soft);color:var(--burgundy)}
+.inline-alert-icon svg{display:block}
+.inline-alert-copy{flex:1;min-width:0;margin:0;color:var(--muted);font-size:var(--font-sm);line-height:1.45}
+.inline-alert-copy strong{margin-right:6px;color:var(--ink);font-weight:800}
+.inline-alert-action{flex:none;min-height:36px;padding:0 14px;font-size:var(--font-sm);white-space:nowrap}
+[data-theme="dark"] .inline-alert{background:var(--card-2);border-color:var(--line);box-shadow:none}
+[data-theme="dark"] .inline-alert-icon{background:rgba(224,58,78,.16);color:#FF9DA9}
+[data-theme="dark"] .inline-alert-action.secondary{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14);color:var(--ink)}
+@media(max-width:680px){.inline-alert{flex-wrap:wrap;row-gap:var(--space-10);padding:12px}.inline-alert-copy{flex-basis:calc(100% - 44px)}.inline-alert-action{margin-left:44px}}
+
+/* ---------------------------------------------------------------
+   Check-in stepper. The layers of one check-in on one line, so a
+   student can see how far the record has got and what is left.
+   States: pending, current (accent), done (filled), skipped (the
+   step was not needed or was declined) and review (amber: the
+   value was captured but the instructor decides).
+   --------------------------------------------------------------- */
+.checkin-stepper{display:flex;align-items:center;margin:0 0 14px;padding:0;list-style:none}
+.checkin-step{display:flex;align-items:center;gap:7px;flex:0 0 auto;color:var(--muted);font-size:var(--font-2xs);font-weight:800;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}
+.checkin-step:not(:last-child)::after{content:"";flex:1 0 16px;height:2px;margin:0 8px;border-radius:2px;background:var(--line)}
+.checkin-step-dot{display:grid;flex:0 0 22px;width:22px;height:22px;place-items:center;border:1.5px solid var(--line);border-radius:50%;background:var(--card);color:var(--muted);font-size:var(--text-10);font-weight:800;transition:background var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard)}
+.checkin-step[data-state="done"]{color:var(--ink)}
+.checkin-step[data-state="done"] .checkin-step-dot{border-color:var(--burgundy);background:var(--burgundy);color:#fff}
+.checkin-step[data-state="done"]::after{background:var(--burgundy)}
+.checkin-step[data-state="current"]{color:var(--burgundy)}
+.checkin-step[data-state="current"] .checkin-step-dot{border-color:var(--burgundy);background:var(--card);color:var(--burgundy);box-shadow:0 0 0 3px rgba(140,29,64,.14)}
+.checkin-step[data-state="skipped"] .checkin-step-dot{border-style:dashed}
+.checkin-step[data-state="review"]{color:var(--amber)}
+.checkin-step[data-state="review"] .checkin-step-dot{border-color:var(--amber);background:#fff1d6;color:var(--amber)}
+[data-theme="dark"] .checkin-step-dot{background:var(--card);border-color:rgba(255,255,255,.2)}
+[data-theme="dark"] .checkin-step[data-state="done"] .checkin-step-dot{background:var(--burgundy);border-color:var(--burgundy);color:#1A0709}
+[data-theme="dark"] .checkin-step[data-state="current"] .checkin-step-dot{background:var(--card);border-color:var(--burgundy);color:var(--burgundy);box-shadow:0 0 0 3px rgba(224,58,78,.2)}
+[data-theme="dark"] .checkin-step[data-state="review"] .checkin-step-dot{background:rgba(201,138,18,.18);border-color:#C98A12;color:#FFD98A}
+[data-theme="dark"] .checkin-step[data-state="done"]::after{background:var(--burgundy)}
+.camera-panel{min-width:0}
+.checkin-stepper{min-width:0}
+@media(max-width:680px){
+  /* On a phone the four labels cannot all fit without pushing the page wider
+     than the screen, so the row keeps the numbered dots and names only the
+     step the student is on. */
+  .checkin-step{flex:0 0 auto;min-width:0;gap:6px;font-size:var(--text-10);letter-spacing:.03em}
+  .checkin-step:not([data-state="current"]) .checkin-step-label{display:none}
+  .checkin-step:not(:last-child)::after{flex:1 1 8px;min-width:6px;margin:0 6px}
+}
+#sessionDialog .form-actions button{white-space:nowrap}
+
+/* ---------------------------------------------------------------
+   Session summary. One-tap start reads as a confirmation: the
+   values from the last session, with the full form one tap away.
+   --------------------------------------------------------------- */
+.session-summary{display:grid;gap:var(--space-6);margin:14px 0 16px;padding:var(--space-14);border:1px solid var(--line);border-radius:var(--radius-12);background:var(--card-2)}
+.session-summary-row{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-14);font-size:var(--font-sm)}
+.session-summary-row span{color:var(--muted);font-weight:700}
+.session-summary-row strong{text-align:right;color:var(--ink);font-weight:800}
+.session-summary-note{margin:6px 0 0;color:var(--muted);font-size:var(--font-xs);line-height:1.45}
+[data-theme="dark"] .session-summary{background:rgba(255,255,255,.04);border-color:var(--line)}

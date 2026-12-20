@@ -351,21 +351,7 @@ function renderCheckIn(token) {
         renderPulseCapture(token, action, status, { flashMs: 350, ticket });
         return;
       }
-      const pending = result.status === "Pending review";
-      const classText = (document.querySelector("#checkInDetail") || {}).textContent || "";
-      showResultCard({
-        tone: pending ? "warning" : "success",
-        title: pending ? "Check-in sent for review" : "You're checked in",
-        message: pending
-          ? "Your location was inconclusive, so your instructor will confirm it. Nothing is lost."
-          : "Your attendance is recorded for this session.",
-        rows: [
-          { label: "Class", value: classText },
-          { label: "Time", value: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) },
-          { label: "Status", value: result.status },
-        ],
-        primary: "Done",
-      });
+      showCheckInResultCard(result);
       status.textContent = locationError || "";
     } catch (error) {
       if (error.reason === "already_recorded") {
@@ -1201,7 +1187,11 @@ async function renderDashboard(main) {
         ${dashboardData.classes.length ? dashboardData.classes.map(c => `<div class="class-row"><div class="class-icon">${esc(subjectInitials(c.name))}</div><div class="class-info"><strong>${esc(c.name)}</strong><small>${esc(c.code)} · ${esc(c.section)} · ${esc(c.year_level)} · ${esc(c.schedule)} · ${c.students} students</small></div></div>`).join("") : `<p class="muted">No classes assigned yet. Create a class to begin.</p>`}</section>
         <section class="panel"><h2>Recent attendance</h2>${table(["Student","Class","Status","Time"], dashboardData.recent.map(r => [r.student,r.class,r.status,new Date(r.time).toLocaleString()]))}</section>
       </div>
-      <section class="dashboard-note"><strong>Session tip</strong><span>Sessions remain open until you end them. Check the live monitor for new records and reviews.</span></section>`;
+      <div class="inline-alert" role="note">
+        <span class="inline-alert-icon" aria-hidden="true">${iconSvg("sessions", 17)}</span>
+        <p class="inline-alert-copy"><strong>Session tip</strong> Sessions stay open until you end them. The live monitor shows new records and reviews as they arrive.</p>
+        <button class="secondary inline-alert-action" data-go="Live Attendance">Open live monitor</button>
+      </div>`;
   } else {
     const verified = dashboardData.cor_uploaded;
     main.innerHTML = `${dashboardHero(
@@ -1224,11 +1214,13 @@ async function renderDashboard(main) {
         <section class="panel"><div class="panel-head"><h2>Recent attendance</h2><button class="secondary" data-go="My Attendance">View history</button></div>
         ${table(["Class","Status","Recorded"], dashboardData.records.map(r => [r.class,r.status,new Date(r.time).toLocaleString()]))}</section>
       </div>
-      <section class="dashboard-note"><strong>${verified ? "Prototype verification status" : "Complete your profile"}</strong>
-        <span>${verified
+      <div class="inline-alert" role="note">
+        <span class="inline-alert-icon" aria-hidden="true">${iconSvg("students", 17)}</span>
+        <p class="inline-alert-copy"><strong>${verified ? "Prototype verification status" : "Complete your profile"}</strong> ${verified
           ? "Your profile is marked verified because a COR is on file. This is not an administrator review."
-          : "Upload your certificate of registration in Edit Profile to receive the prototype's upload-based verified indicator."}</span>
-        <button class="secondary" data-go="Edit Profile">Open profile</button></section>`;
+          : "Upload your certificate of registration in Edit Profile to receive the prototype's upload-based verified indicator."}</p>
+        <button class="secondary inline-alert-action" data-go="Edit Profile">Open profile</button>
+      </div>`;
   }
   main.querySelectorAll("[data-go]").forEach(b => b.onclick = () => navigate(b.dataset.go));
 }
@@ -1924,25 +1916,92 @@ async function renderSessions(main, liveOnly=false) {
   const sessions = await api("/api/sessions",{method:"GET"});
   const classes = await api("/api/classes",{method:"GET"});
   const visible = liveOnly ? sessions.filter(s=>s.status==="active") : sessions;
-  main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Create session</button>':""}</div>
+  main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${liveOnly?"Active attendance":"Attendance sessions"}</h2>${!liveOnly&&currentUser.role==="Instructor"?'<button id="createSession" class="primary">Start a session</button>':""}</div>
     ${visible.length ? visible.map(s=>`<article class="session-row"><div><strong>${esc(s.title)}</strong><small>${esc(s.class)} · ${esc(s.section)} · ${esc(s.session_date)} · ${esc(s.status)}</small></div>
       ${s.status==="draft"?`<button class="primary" data-start="${s.id}">Review & start</button>`:s.status==="active"?`<div class="session-actions"><button class="secondary" data-monitor="${s.id}">Monitor</button><button class="danger" data-end="${s.id}">End session</button></div>`:`<div class="session-actions"><span class="chip ${s.status==="active"?"green":s.status==="draft"?"amber":""}">${esc(s.status)}</span><button class="quiet-action" data-reopen="${s.id}">Reopen</button></div>`}</article>`).join(""):"<p class=\"muted\">No sessions available.</p>"}</section>
-    ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Create attendance session</h2><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
+    ${currentUser.role==="Instructor"&&!liveOnly?`    <dialog id="sessionDialog"><form id="sessionForm"><h2>Start an attendance session</h2>
+      <div id="sessionSummary" class="session-summary" hidden></div>
+      <div id="sessionFields">
+      <label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label>
       <label>Session title<input name="title" maxlength="160" required value="Class Attendance"></label><div class="form-grid"><label>Date<input name="session_date" type="date" required></label>
       <label>Late threshold (minutes)<input name="late_threshold_minutes" type="number" min="0" max="240" value="15" required></label>
       <label>Length (minutes)<input name="duration_minutes" type="number" min="15" max="480" step="5" value="60" required></label></div>
-      <p class="muted">The session closes itself five minutes after this length and marks anyone without a record absent. Reopen it in one tap if it runs longer.</p>
       <label class="legal-agreement"><input name="pulse_enabled" id="sessionPulse" type="checkbox"><span>Ask students to confirm with their camera (pulse confirmation)</span></label>
-      <div class="form-actions"><button type="button" id="cancelSession" class="secondary">Cancel</button><button class="primary">Create draft</button></div></form></dialog>`:""}`;
+      </div>
+      <p class="muted">The session closes itself five minutes after this length and marks anyone without a record absent. Reopen it in one tap if it runs longer.</p>
+      <div class="form-actions"><button type="button" id="cancelSession" class="secondary">Cancel</button><button type="button" id="editSession" class="secondary" hidden>Edit details</button><button class="primary">Start session</button></div></form></dialog>`:""}`;
   const dialog=document.querySelector("#sessionDialog");
   if(dialog){
+    const form=document.querySelector("#sessionForm");
+    const summary=document.querySelector("#sessionSummary");
+    const fields=document.querySelector("#sessionFields");
+    const editButton=document.querySelector("#editSession");
+    const submitButton=form.querySelector("button.primary");
     const dateInput=document.querySelector('[name="session_date"]');
     dateInput.value=localDateValue();
+    const fieldOf=name=>form.querySelector(`[name="${name}"]`);
+    // Starting a session is a confirmation, not a form: the class, room and
+    // length come from the last one, and the full form is one tap away.
+    const lastSession=sessions.find(s=>classes.some(c=>c.id===s.class_id));
+    const formatDate=value=>{
+      if(!value)return "";
+      const parsed=new Date(`${value}T00:00:00`);
+      return Number.isNaN(parsed.getTime())?value:parsed.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    };
+    const paintSummary=()=>{
+      const course=classes.find(c=>String(c.id)===fieldOf("class_id").value);
+      summary.innerHTML=`<div class="session-summary-row"><span>Class</span><strong>${esc(course?`${course.name} · ${course.section}`:"No class chosen")}</strong></div>
+        <div class="session-summary-row"><span>Room</span><strong>${esc(course&&course.room?course.room:"Not set on the class")}</strong></div>
+        <div class="session-summary-row"><span>Date</span><strong>${esc(formatDate(fieldOf("session_date").value))}</strong></div>
+        <div class="session-summary-row"><span>Length</span><strong>${esc(fieldOf("duration_minutes").value)} minutes</strong></div>
+        <div class="session-summary-row"><span>Late after</span><strong>${esc(fieldOf("late_threshold_minutes").value)} minutes</strong></div>
+        <div class="session-summary-row"><span>Pulse</span><strong>${fieldOf("pulse_enabled").checked?"On":"Off"}</strong></div>
+        ${lastSession?`<p class="session-summary-note">Same setup as ${esc(lastSession.title)} on ${esc(formatDate(lastSession.session_date))}. Use Edit details if today is different.</p>`:""}`;
+    };
+    const showSummary=()=>{
+      paintSummary();
+      summary.hidden=false;
+      fields.hidden=true;
+      editButton.hidden=false;
+    };
+    const showFields=()=>{
+      summary.hidden=true;
+      fields.hidden=false;
+      editButton.hidden=true;
+    };
+    if(lastSession){
+      fieldOf("class_id").value=String(lastSession.class_id);
+      fieldOf("title").value=lastSession.title||"Class Attendance";
+      fieldOf("late_threshold_minutes").value=lastSession.late_threshold_minutes;
+      fieldOf("duration_minutes").value=lastSession.duration_minutes;
+      fieldOf("pulse_enabled").checked=Boolean(lastSession.pulse&&lastSession.pulse.enabled);
+      showSummary();
+    } else {
+      showFields();
+    }
     document.querySelector("#createSession").onclick=()=>dialog.showModal();
     document.querySelector("#cancelSession").onclick=()=>dialog.close();
-    document.querySelector("#sessionForm").onsubmit=async event=>{
-      event.preventDefault();const d=Object.fromEntries(new FormData(event.currentTarget));d.class_id=Number(d.class_id);d.late_threshold_minutes=Number(d.late_threshold_minutes);d.duration_minutes=Number(d.duration_minutes);d.pulse_enabled=d.pulse_enabled==="on";
-      try{await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});dialog.close();toast("Draft session created", "success");renderSessions(main,liveOnly);}catch(e){toast(e.message);}
+    editButton.onclick=showFields;
+    form.addEventListener("input",()=>{if(!summary.hidden)paintSummary();});
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const d=Object.fromEntries(new FormData(event.currentTarget));
+      d.class_id=Number(d.class_id);
+      d.late_threshold_minutes=Number(d.late_threshold_minutes);
+      d.duration_minutes=Number(d.duration_minutes);
+      d.pulse_enabled=d.pulse_enabled==="on";
+      submitButton.disabled=true;
+      try{
+        const created=await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});
+        const started=await api(`/api/sessions/${created.id}/start`,{method:"POST",body:"{}"});
+        dialog.close();
+        toast("Session started","success");
+        renderLiveMonitor(main,created.id,started);
+      }catch(e){
+        toast(e.message);
+      }finally{
+        submitButton.disabled=false;
+      }
     };
   }
   document.querySelectorAll("[data-start]").forEach(b=>b.onclick=async()=>{
@@ -2498,6 +2557,68 @@ function pulseResultText(result) {
     : "We could not confirm you were in the room from the camera, so your instructor will review this check-in. Your check-in is saved and nothing is lost.";
 }
 
+function roundMeters(value) {
+  if (value == null) return "";
+  const number = Number(value);
+  return Number.isFinite(number) ? `${Math.round(number)} m` : "";
+}
+
+// What the student is shown after a check-in. Every row is a value the system
+// stored; a value that was never captured says so instead of showing a zero.
+function checkInMeasurementRows(result) {
+  const data = result || {};
+  const rows = [];
+  const session = data.session;
+  if (session) {
+    const name = session.class || session.title || "";
+    const section = session.section ? ` · ${session.section}` : "";
+    if (name) rows.push({ label: "Class", value: `${name}${section}` });
+  }
+  if (data.recorded_at) {
+    const when = new Date(data.recorded_at);
+    if (!Number.isNaN(when.getTime())) {
+      rows.push({ label: "Time", value: when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) });
+    }
+  }
+  let locationValue;
+  if (data.distance_meters == null) {
+    locationValue = "Not captured, so your instructor will confirm it";
+  } else {
+    locationValue = `${roundMeters(data.distance_meters)} from the room`;
+    if (data.accuracy_meters != null) locationValue += `, give or take ${roundMeters(data.accuracy_meters)}`;
+  }
+  rows.push({ label: "Location", value: locationValue });
+  if (data.gaps_expected != null) {
+    rows.push({
+      label: "Pulse",
+      value: data.gaps_matched == null
+        ? "No gaps were read"
+        : `${data.gaps_matched} of ${data.gaps_expected} gaps matched`,
+    });
+  } else if (data.result === "verified") {
+    rows.push({ label: "Pulse", value: "Rhythm confirmed" });
+  }
+  rows.push({ label: "Status", value: data.status || "Recorded" });
+  return rows;
+}
+
+function showCheckInResultCard(result) {
+  const data = result || {};
+  const pending = data.status === "Pending review";
+  showResultCard({
+    tone: pending ? "warning" : "success",
+    title: pending ? "Check-in sent for review" : "You're checked in",
+    message: pending
+      ? (data.result === "unverified"
+        ? pulseResultText(data)
+        : "One part of the check-in could not be confirmed, so your instructor will look at it. Your record is saved.")
+      : "Your attendance is recorded for this session.",
+    rows: checkInMeasurementRows(data),
+    primary: "Done",
+    timeout: 9000,
+  });
+}
+
 function renderPulseCapture(token, action, status, options) {
   const flashMs = (options && options.flash_ms) || (options && options.flashMs) || 350;
   const ticket = (options && options.ticket) || "";
@@ -2505,7 +2626,12 @@ function renderPulseCapture(token, action, status, options) {
   const finish = result => {
     action.innerHTML = "";
     status.textContent = pulseResultText(result);
-    if (result && result.result === "verified") return;
+    const confirmed = Boolean(result && result.result === "verified");
+    showCheckInResultCard({
+      ...result,
+      status: (result && result.status) || (confirmed ? "Recorded" : "Pending review"),
+    });
+    if (confirmed) return;
     action.innerHTML = `<button id="retryPulse" class="secondary" type="button">Try the camera again</button>`;
     document.querySelector("#retryPulse").onclick = retry;
   };
@@ -2573,6 +2699,12 @@ function renderScanner(main) {
     <div class="scanner-grid">
       <section class="camera-panel">
         <div class="camera-panel-head"><div><span class="hero-eyebrow">QR check-in</span><h2>Attendance scanner</h2></div><span id="scanStatusChip" class="chip" data-state="off">Camera off</span></div>
+        <ol class="checkin-stepper" id="checkinStepper" aria-label="Check-in progress">
+          <li class="checkin-step" data-step="location" data-state="current" aria-current="step"><span class="checkin-step-dot" aria-hidden="true">1</span><span class="checkin-step-label">Location</span></li>
+          <li class="checkin-step" data-step="scan" data-state="pending"><span class="checkin-step-dot" aria-hidden="true">2</span><span class="checkin-step-label">Scan</span></li>
+          <li class="checkin-step" data-step="pulse" data-state="pending"><span class="checkin-step-dot" aria-hidden="true">3</span><span class="checkin-step-label">Pulse</span></li>
+          <li class="checkin-step" data-step="recorded" data-state="pending"><span class="checkin-step-dot" aria-hidden="true">4</span><span class="checkin-step-label">Recorded</span></li>
+        </ol>
         <div class="scanner-viewport"><div class="scanner-frame">
           <div id="scannerPlaceholder" class="scanner-placeholder" aria-hidden="true"><span>QR</span><small>Your camera view will appear here</small></div>
           <div id="qrReader"></div>
@@ -2592,6 +2724,27 @@ function renderScanner(main) {
   const placeholder=document.querySelector("#scannerPlaceholder");
   const button=document.querySelector("#startScanner");
   const message=document.querySelector("#scanMessage");
+
+  // The layers of one check-in, in the order they happen: the location is asked
+  // for when the camera starts, the scan writes the record, and the pulse
+  // confirms it. A step that was skipped or sent to review says so instead of
+  // pretending it passed.
+  const stepOrder=["location","scan","pulse","recorded"];
+  const stepper=document.querySelector("#checkinStepper");
+  function setStep(name,state){
+    if(!stepper)return;
+    const node=stepper.querySelector(`[data-step="${name}"]`);
+    if(!node)return;
+    node.dataset.state=state;
+    if(state==="current")node.setAttribute("aria-current","step");
+    else node.removeAttribute("aria-current");
+    const reached=stepOrder.indexOf(name);
+    stepOrder.forEach((step,index)=>{
+      if(index>=reached)return;
+      const earlier=stepper.querySelector(`[data-step="${step}"]`);
+      if(earlier&&earlier.dataset.state==="pending")earlier.dataset.state="done";
+    });
+  }
 
   // The chip, the message and the button all describe the same camera, so they
   // are written from one place. States: off, starting, on, denied, error.
@@ -2646,6 +2799,9 @@ function renderScanner(main) {
         await new Promise(resolve => setTimeout(resolve, 700));
       }
     }
+    if (attendanceLocationCache && attendanceLocationCache.position) setStep("location","done");
+    else setStep("location","skipped");
+    setStep("scan","current");
     message.textContent="Checking camera access… respond to any browser permission prompt.";
     setCameraState("starting");
     try {
@@ -2670,20 +2826,35 @@ function renderScanner(main) {
           message.textContent="Requesting location to validate this scan…";
           const {position,error:locationError}=await getAttendanceLocation();
           const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token,location:position})});
+          setStep("scan","done");
           if(result.pulse_required){
             // The camera is already open and already pointed at the screen, so the
             // same session carries on into watching for the rhythm.
+            setStep("pulse","current");
             const liveVideo=document.querySelector("#qrReader video");
             message.textContent="Check-in saved. Now keep the camera pointed at your instructor's screen while it flashes.";
             const pulseResult=liveVideo
               ? await watchPulseRhythm({video:liveVideo,token,status:message,flashMs:350})
               : await reportFailure(token,"camera-unavailable");
+            const confirmed=Boolean(pulseResult&&pulseResult.result==="verified");
+            setStep("pulse",confirmed?"done":"review");
+            setStep("recorded",confirmed?"done":"review");
             message.textContent=pulseResultText(pulseResult);
             await stopCamera();
             button.disabled=true;
             button.textContent="Attendance submitted";
+            showCheckInResultCard({
+              ...result,
+              ...pulseResult,
+              distance_meters: pulseResult&&pulseResult.distance_meters!=null?pulseResult.distance_meters:result.distance_meters,
+              accuracy_meters: pulseResult&&pulseResult.accuracy_meters!=null?pulseResult.accuracy_meters:result.accuracy_meters,
+              session: result.session,
+              status: (pulseResult&&pulseResult.status)||result.status,
+            });
             return;
           }
+          setStep("pulse","skipped");
+          setStep("recorded",result.status==="Pending review"?"review":"done");
           const resultMessage=result.status==="Pending review"
             ? `Attendance submitted for instructor review (location ${result.location_result}).`
             : `Attendance recorded: ${result.status} (location verified).`;
@@ -2691,6 +2862,7 @@ function renderScanner(main) {
           await stopCamera();
           button.disabled=true;
           button.textContent="Attendance submitted";
+          showCheckInResultCard(result);
         } catch(e) {
           message.textContent=e.message;
           scanInProgress=false;
