@@ -8,7 +8,7 @@ import math
 import re
 from datetime import datetime, timezone, timedelta, date
 
-from flask import Flask, render_template, jsonify, request, Response, send_from_directory, abort, redirect, url_for
+from flask import Flask, render_template, jsonify, request, Response, send_from_directory, abort, redirect, url_for, has_request_context
 from flask_login import LoginManager, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
 from flask_limiter.util import get_remote_address
@@ -904,8 +904,27 @@ def create_app():
             )
         return response
 
+    # The link preview's canonical is whatever address was actually fetched. A
+    # fixed one made every variant of the link collapse onto the single entry
+    # the crawler had already given up on, so a changed card could never show.
+    def preview_url():
+        base = (app.config.get("PUBLIC_BASE_URL") or request.host_url.rstrip("/")).rstrip("/")
+        url = base + request.path
+        query = request.query_string.decode("utf-8", "ignore")
+        return f"{url}?{query}" if query else url
+
+    @app.context_processor
+    def inject_preview_url():
+        return {"og_url": preview_url() if has_request_context() else app.config.get("PUBLIC_BASE_URL", "")}
+
     @app.get("/")
     def index():
+        return render_template("index.html")
+
+    # A second address for the same landing page, so there is a URL the crawler
+    # has genuinely never seen. The page is identical; only the canonical differs.
+    @app.get("/share")
+    def share():
         return render_template("index.html")
 
     @app.get("/data-policy")
