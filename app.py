@@ -229,6 +229,20 @@ def ensure_enrollment_status_column():
         ))
 
 
+def ensure_class_archive_column():
+    if not inspect(db.engine).has_table("class"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("class")}
+    if "archived" in columns:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("class")
+    with db.engine.begin() as connection:
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD COLUMN archived BOOLEAN NOT NULL DEFAULT false"
+        ))
+        connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN archived_at TIMESTAMP"))
+
+
 def ensure_session_pulse_column():
     if not inspect(db.engine).has_table("attendance_session"):
         return
@@ -1162,7 +1176,7 @@ def create_app():
                           for x in AuditLog.query.order_by(AuditLog.created_at.desc()).limit(8).all()]
             )
         if current_user.role == "Instructor":
-            classes = Class.query.filter_by(instructor_id=current_user.id).all()
+            classes = Class.query.filter_by(instructor_id=current_user.id, archived=False).all()
             ids = [c.id for c in classes]
             active = AttendanceSession.query.filter(
                 AttendanceSession.class_id.in_(ids), AttendanceSession.status == "active"
@@ -1297,7 +1311,7 @@ def create_app():
         if current_user.role == "Administrator":
             pass
         elif current_user.role == "Instructor":
-            class_ids = [c.id for c in Class.query.filter_by(instructor_id=current_user.id).all()]
+            class_ids = [c.id for c in Class.query.filter_by(instructor_id=current_user.id, archived=False).all()]
             visible_events = [
                 AuditLog.actor_id == current_user.id,
                 AuditLogScope.subject_user_id == current_user.id,
@@ -1501,10 +1515,21 @@ def create_app():
         u = db.session.get(User, user_id)
         if not u:
             return jsonify(error="User not found"), 404
+        if u.id == current_user.id:
+            return jsonify(error="You cannot remove your own account"), 409
+        has_records = AttendanceRecord.query.filter_by(student_id=u.id).count() > 0
+        has_enrolments = Enrollment.query.filter_by(user_id=u.id).count() > 0
+        if not has_records and not has_enrolments:
+            # Nothing depends on this account, so it goes for good.
+            username = u.username
+            db.session.delete(u)
+            record_audit(current_user.id, "user_deleted", username)
+            db.session.commit()
+            return jsonify(deleted=True, deactivated=False)
         u.active = False
         record_audit(current_user.id, "user_deactivated", u.username, subject_user_id=u.id)
         db.session.commit()
-        return jsonify(ok=True)
+        return jsonify(deleted=False, deactivated=True)
 
     @app.route("/api/classes", methods=["GET", "POST"])
     @login_required
@@ -1539,13 +1564,22 @@ def create_app():
             record_audit(current_user.id, "class_created", c.name, class_id=c.id)
             db.session.commit()
             return jsonify(id=c.id), 201
+        # The report subject picker asks for archived classes too, so an
+        # archived subject's records stay reachable; every other list does not.
+        include_archived = (
+            request.args.get("include_archived") == "1"
+            and current_user.role in ("Administrator", "Instructor")
+        )
         if current_user.role == "Administrator":
-            rows = Class.query.all()
+            rows = Class.query.all() if include_archived else Class.query.filter_by(archived=False).all()
         elif current_user.role == "Instructor":
-            rows = Class.query.filter_by(instructor_id=current_user.id).all()
+            query = Class.query.filter_by(instructor_id=current_user.id)
+            rows = query.all() if include_archived else query.filter_by(archived=False).all()
         else:
-            rows = [e.class_ for e in Enrollment.query.filter_by(user_id=current_user.id, active=True).all()]
+            rows = [e.class_ for e in Enrollment.query.filter_by(user_id=current_user.id, active=True).all()
+                    if not e.class_.archived]
         return jsonify([{"id": c.id, "code": c.code, "name": c.name, "section": c.section,
+                         "archived": bool(c.archived),
                          "year_level": class_year_level(c),
                          "room": c.room, "schedule": c.schedule,
                          "instructor_id": c.instructor_id,
@@ -1556,6 +1590,34 @@ def create_app():
                          ).count() if current_user.role != "Student" else 0}
                         for c in rows])
 
+    @app.delete("/api/classes/<int:class_id>")
+    @login_required
+    def delete_class(class_id):
+        if current_user.role not in ("Instructor", "Administrator"):
+            return jsonify(error="Forbidden"), 403
+        c = db.session.get(Class, class_id)
+        if not c:
+            return jsonify(error="Class not found"), 404
+        if current_user.role == "Instructor" and c.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        sessions = AttendanceSession.query.filter_by(class_id=c.id).count()
+        records = AttendanceRecord.query.join(
+            AttendanceSession, AttendanceSession.id == AttendanceRecord.session_id
+        ).filter(AttendanceSession.class_id == c.id).count()
+        if sessions or records:
+            # Attendance lives under this class. Archive it so the records stay
+            # readable, and take it out of every list and enrolment view.
+            c.archived = True
+            c.archived_at = utcnow()
+            record_audit(current_user.id, "class_archived", c.name, class_id=c.id)
+            db.session.commit()
+            return jsonify(archived=True, deleted=False, sessions=sessions, records=records)
+        name = c.name
+        db.session.delete(c)
+        record_audit(current_user.id, "class_deleted", name)
+        db.session.commit()
+        return jsonify(archived=False, deleted=True)
+
     @app.get("/api/classes/catalog")
     @roles_required("Student")
     def class_catalog():
@@ -1565,7 +1627,7 @@ def create_app():
             ).all()
         }
         rows = Class.query.join(User, Class.instructor_id == User.id).filter(
-            User.role == "Instructor", User.active.is_(True)
+            User.role == "Instructor", User.active.is_(True), Class.archived.is_(False)
         ).order_by(Class.name, Class.section).all()
         return jsonify([{
             "id": c.id, "code": c.code, "name": c.name, "section": c.section,
@@ -1585,6 +1647,8 @@ def create_app():
     @roles_required("Student")
     def join_class(class_id):
         c = db.session.get(Class, class_id)
+        if c is not None and c.archived:
+            return jsonify(error="This class is no longer open"), 409
         if not current_user.active:
             return jsonify(error="Your account is inactive and cannot enroll"), 403
         if not c or not c.instructor or c.instructor.role != "Instructor" or not c.instructor.active:
@@ -1740,6 +1804,8 @@ def create_app():
             c = db.session.get(Class, d.get("class_id"))
             if not c or c.instructor_id != current_user.id:
                 return jsonify(error="Class is not assigned to you"), 403
+            if c.archived:
+                return jsonify(error="This class has been archived"), 409
             try:
                 sd = date.fromisoformat(d["session_date"])
                 late_threshold = int(d.get("late_threshold_minutes", 15))
@@ -1865,6 +1931,8 @@ def create_app():
         s = db.session.get(AttendanceSession, session_id)
         if not s or s.instructor_id != current_user.id:
             return jsonify(error="Forbidden"), 403
+        if s.class_.archived:
+            return jsonify(error="This class has been archived, so its sessions cannot start"), 409
         if s.status != "draft":
             return jsonify(error="Session is not in draft status"), 409
         s.status = "active"
@@ -1875,6 +1943,23 @@ def create_app():
         qr_data = create_session_qr(s)
         db.session.commit()
         return jsonify(qr_data)
+
+    @app.delete("/api/sessions/<int:session_id>")
+    @roles_required("Instructor")
+    def delete_session(session_id):
+        s = db.session.get(AttendanceSession, session_id)
+        if not s or s.instructor_id != current_user.id:
+            return jsonify(error="Forbidden"), 403
+        if s.status == "active":
+            return jsonify(error="End the session before removing it"), 409
+        records = AttendanceRecord.query.filter_by(session_id=s.id).count()
+        if records:
+            return jsonify(error="This session has attendance records, so it cannot be deleted"), 409
+        title = s.title
+        db.session.delete(s)
+        record_audit(current_user.id, "session_deleted", title, class_id=s.class_id)
+        db.session.commit()
+        return jsonify(deleted=True)
 
     @app.get("/api/sessions/<int:session_id>/qr")
     @roles_required("Instructor")
@@ -2183,6 +2268,9 @@ def create_app():
             )
             return jsonify(error="This attendance session is inactive or expired",
                            reason=reason), 410
+        if s.class_ is not None and s.class_.archived:
+            # An archived class takes no new attendance; its existing records stay.
+            return jsonify(error="This class has been archived", reason="class_archived"), 409
         enrollment = Enrollment.query.filter_by(class_id=s.class_id, user_id=current_user.id, active=True).first()
         if not enrollment:
             return jsonify(error="You are not enrolled in this class",
@@ -2726,6 +2814,7 @@ def create_app():
         ensure_class_year_level_column()
         ensure_enrollment_status_column()
         ensure_session_pulse_column()
+        ensure_class_archive_column()
         ensure_user_name_columns()
         backfill_user_names()
         drop_dead_tables()
