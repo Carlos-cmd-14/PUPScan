@@ -1,20 +1,25 @@
 <!--
-  The source of /static/og-card-v2.png, the 1200x630 card that Messenger, WhatsApp,
+  The source of /static/og-card-v3.png, the 1200x630 card that Messenger, WhatsApp,
   Slack and the rest show when someone shares pupscan.onrender.com. Same idea as
   scripts/og-card.html in daily-route.
+
+  The phone is deliberately larger than the canvas and runs off the bottom edge,
+  so it reads as a device continuing past the card; the top of it, header
+  included, stays inside.
 
   To rebuild it:
     1. Put the Inter latin subset at fonts/inter-400.woff2 (Inter v21 is a
        variable font, so one file covers every weight).
-    2. Put a 390x844 screenshot of the attendance scanner mid-scan, in the dark
-       theme, at scan-dark.png. This one came from a local instance (init_db.py,
-       signed in as the demo student), Chrome with --use-fake-device-for-media-stream
-       and --use-file-for-fake-video-capture pointed at a Y4M of a QR code, so the
-       camera view and the green "Camera on" chip are the app's real ones.
+    2. Put a 728x1577 screenshot (a 390-wide phone screen at 2x) of the attendance
+       scanner mid-scan, in the dark theme, at scan-dark.png. This one came from a
+       local instance (init_db.py, signed in as the demo student), Chrome with
+       --use-fake-device-for-media-stream and --use-file-for-fake-video-capture
+       pointed at a Y4M of a QR code, so the camera view and the green
+       "Camera on" chip are the app's real ones.
     3. google-chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 \
-         --window-size=1200,630 --screenshot=og-card-v2.png --virtual-time-budget=3000 \
+         --window-size=1200,630 --screenshot=og-card-v3.png --virtual-time-budget=3000 \
          file:///path/to/this/file
-    4. Copy og-card-v2.png into public/static/ under a new file name and point the
+    4. Copy og-card-v3.png into public/static/ under a new file name and point the
        og:image and twitter:image tags at it: the crawlers cache by URL, so a new
        name is the only way to make them re-read the picture.
 
@@ -126,9 +131,11 @@
   }
 
   .shot {
-    flex: none;
-    width: 266px;
-    height: 575px;
+    position: absolute;
+    right: 26px;
+    top: 40px;
+    width: 424px;
+    height: 918px;
     border-radius: 26px;
     overflow: hidden;
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -141,9 +148,9 @@
 
   .shot img {
     display: block;
-    width: 390px;
-    height: 844px;
-    transform: scale(0.68205);
+    width: 728px;
+    height: 1577px;
+    transform: scale(0.58242);
     transform-origin: top left;
   }
 </style>
