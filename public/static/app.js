@@ -2707,6 +2707,10 @@ function renderScanner(main) {
       const liveVideo=document.querySelector("#qrReader video");
       const liveStream=liveVideo&&liveVideo.srcObject?liveVideo.srcObject:null;
       const cameraLost=()=>{
+        // A page change detaches this video; the interval below notices that and
+        // stops itself, so a scanner the reader opened afterwards is never
+        // touched by this one's shutdown.
+        if(!document.contains(liveVideo))return;
         if(stoppingCamera||scanInProgress)return;
         if(cameraWatch){clearInterval(cameraWatch);cameraWatch=null;}
         stopCamera();
@@ -2717,6 +2721,7 @@ function renderScanner(main) {
       if(liveStream){
         liveStream.getVideoTracks().forEach(track=>track.addEventListener("ended",cameraLost));
         cameraWatch=setInterval(()=>{
+          if(!document.contains(liveVideo)){clearInterval(cameraWatch);cameraWatch=null;return;}
           const stream=liveVideo.srcObject;
           if(!stream||!stream.getVideoTracks().length||stream.getVideoTracks().every(track=>track.readyState==="ended"))cameraLost();
         },2000);
