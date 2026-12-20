@@ -24,7 +24,7 @@ from models import (
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
-from extensions import forwarded_client_address, limits_off, limiter
+from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
 MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
@@ -879,6 +879,10 @@ def create_app():
 
     csrf = CSRFProtect(app)
     limiter.init_app(app)
+    # The shell: the page, its assets, and the two calls the first paint makes.
+    # A route limit replaces the default for that route, so these are the only
+    # places where a shared campus address escapes the general ceiling.
+    app.view_functions["static"] = limiter.limit(SHELL_LIMIT)(app.view_functions["static"])
     app.register_blueprint(auth_bp)
 
     @app.before_request
@@ -940,6 +944,7 @@ def create_app():
         return {"og_url": preview_url() if has_request_context() else app.config.get("PUBLIC_BASE_URL", "")}
 
     @app.get("/")
+    @limiter.limit(SHELL_LIMIT)
     def index():
         return render_template("index.html")
 
@@ -958,6 +963,7 @@ def create_app():
         return render_template("terms.html")
 
     @app.get("/api/csrf")
+    @limiter.limit(SHELL_LIMIT)
     def csrf_token():
         return jsonify(token=generate_csrf())
 
