@@ -2587,6 +2587,7 @@ function renderScanner(main) {
   </div>`;
   let scanInProgress=false;
   let stoppingCamera=false;
+  let cameraWatch=null;
   const chip=document.querySelector("#scanStatusChip");
   const placeholder=document.querySelector("#scannerPlaceholder");
   const button=document.querySelector("#startScanner");
@@ -2611,6 +2612,7 @@ function renderScanner(main) {
     // stop() ends the tracks, which fires the "ended" listener below; the flag
     // keeps that listener from treating our own shutdown as the camera dying.
     stoppingCamera=true;
+    if(cameraWatch){clearInterval(cameraWatch);cameraWatch=null;}
     if(scanner){
       try{await scanner.stop();}catch(e){/* the camera may already be stopped */}
       try{await scanner.clear();}catch(e){/* nothing left on screen to clear */}
@@ -2699,17 +2701,26 @@ function renderScanner(main) {
       button.textContent="Camera started";
       setCameraState("on");
       // The phone can take the camera away without telling the page: another app
-      // opens it, the screen locks, the tab is backgrounded too long. When that
-      // happens the chip must stop claiming the camera is on.
+      // opens it, the screen locks, the tab is backgrounded too long. The track
+      // then ends, or stops delivering frames without an event, and the chip
+      // must stop claiming the camera is on.
       const liveVideo=document.querySelector("#qrReader video");
-      const liveTracks=liveVideo&&liveVideo.srcObject?liveVideo.srcObject.getVideoTracks():[];
-      liveTracks.forEach(track=>track.addEventListener("ended",()=>{
+      const liveStream=liveVideo&&liveVideo.srcObject?liveVideo.srcObject:null;
+      const cameraLost=()=>{
         if(stoppingCamera||scanInProgress)return;
+        if(cameraWatch){clearInterval(cameraWatch);cameraWatch=null;}
         stopCamera();
         button.disabled=false;
         button.textContent="Start camera";
         message.textContent="The camera stopped. Start it again when your instructor’s code is on screen.";
-      }));
+      };
+      if(liveStream){
+        liveStream.getVideoTracks().forEach(track=>track.addEventListener("ended",cameraLost));
+        cameraWatch=setInterval(()=>{
+          const stream=liveVideo.srcObject;
+          if(!stream||!stream.getVideoTracks().length||stream.getVideoTracks().every(track=>track.readyState==="ended"))cameraLost();
+        },2000);
+      }
     } catch(e) {
       // A start that failed halfway can leave a scanner object holding the
       // reader element, which makes the next attempt throw before it reaches
