@@ -1,18 +1,22 @@
 <!--
-  The source of /static/og-card.png, the 1200x630 card that Messenger, WhatsApp,
+  The source of /static/og-card-v2.png, the 1200x630 card that Messenger, WhatsApp,
   Slack and the rest show when someone shares pupscan.onrender.com. Same idea as
   scripts/og-card.html in daily-route.
 
   To rebuild it:
     1. Put the Inter latin subset at fonts/inter-400.woff2 (Inter v21 is a
        variable font, so one file covers every weight).
-    2. Put a 390x844 screenshot of the sign-up screen in the dark theme at
-       signup-dark.png. Take it from the live site with localStorage
-       pupscan-theme = "dark", which is how this one was captured.
+    2. Put a 390x844 screenshot of the attendance scanner mid-scan, in the dark
+       theme, at scan-dark.png. This one came from a local instance (init_db.py,
+       signed in as the demo student), Chrome with --use-fake-device-for-media-stream
+       and --use-file-for-fake-video-capture pointed at a Y4M of a QR code, so the
+       camera view and the green "Camera on" chip are the app's real ones.
     3. google-chrome --headless=new --hide-scrollbars --force-device-scale-factor=1 \
-         --window-size=1200,630 --screenshot=og-card.png --virtual-time-budget=3000 \
+         --window-size=1200,630 --screenshot=og-card-v2.png --virtual-time-budget=3000 \
          file:///path/to/this/file
-    4. Copy og-card.png over public/static/og-card.png.
+    4. Copy og-card-v2.png into public/static/ under a new file name and point the
+       og:image and twitter:image tags at it: the crawlers cache by URL, so a new
+       name is the only way to make them re-read the picture.
 
   The colours are the app's own tokens from public/static/styles.css: the dark
   ground gradient, --brand-fill and --brand-fill-deep for the mark tile, --rose
@@ -158,7 +162,7 @@
       <p>QR check-in for PUP Quezon City Campus. One scan and the class list records itself.</p>
       <div class="url">pupscan.onrender.com</div>
     </div>
-    <div class="shot"><img src="signup-dark.png" alt="The PUPScan sign-up screen in dark mode"></div>
+    <div class="shot"><img src="scan-dark.png" alt="The PUPScan scanner mid-scan in dark mode"></div>
   </div>
 </body>
 </html>
