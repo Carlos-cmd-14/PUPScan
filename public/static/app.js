@@ -630,7 +630,11 @@ function renderSignup() {
       <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
       <h1>Create your account</h1><p>Student accounts are created here. Instructor accounts are added by an administrator.</p>
       <form id="signupForm">
-        <label>Full name<input name="name" autocomplete="name" maxlength="120" required></label>
+        <div class="form-grid name-fields">
+          <label>First name<input name="first_name" autocomplete="given-name" maxlength="80" required></label>
+          <label>Middle name<input name="middle_name" autocomplete="additional-name" maxlength="80" placeholder="Optional"></label>
+          <label>Last name<input name="last_name" autocomplete="family-name" maxlength="80" required></label>
+        </div>
         <label>Username<input name="username" autocomplete="username" minlength="3" maxlength="80" required></label>
         <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
         <label id="studentIdField">Student ID<input name="student_id" id="signupStudentId" maxlength="30" required></label>
@@ -1531,7 +1535,9 @@ function showCorConfirmation(result) {
     <h2>Check what your certificate says</h2>
     <p class="muted">We read these from the PDF you uploaded. Change anything that is wrong before saving. Your certificate stays on file either way.</p>
     <div class="form-grid">
-      ${row("Name, as printed on the certificate", "name")}
+      ${row("First name, as printed on the certificate", "first_name")}
+      ${row("Middle name", "middle_name", "Leave blank if the certificate has none")}
+      ${row("Last name, as printed on the certificate", "last_name")}
       ${row("Student number", "student_number")}
       ${row("Program", "program")}
       ${row("Program code", "program_code")}
@@ -1604,14 +1610,7 @@ async function renderProfile(main) {
         <h1>${esc(profile.name)}</h1><p>Update your account sign-in details and profile picture here.</p></div>
     </section>
     <div class="profile-grid">
-      ${profile.role === "Administrator" ? `<section class="panel"><h2>Your name</h2>
-        <p class="muted">Your class register is sorted by surname, so it is worth getting this right.${profile.name_split_uncertain ? " This name was split automatically and could not be read with certainty, so please check it." : ""}</p>
-        <form id="profileNameForm">
-          <label>Given name<input name="given_name" value="${esc(profile.given_name || "")}" maxlength="80" required></label>
-          <label>Surname<input name="surname" value="${esc(profile.surname || "")}" maxlength="80" required></label>
-          <button class="primary" type="submit">Save name</button>
-        </form>
-      </section>` : `<section class="panel"><h2>Your name</h2>
+      ${profile.role === "Administrator" ? "" : `<section class="panel"><h2>Your name</h2>
         <p class="muted">${esc(profile.name)}</p>
         <p class="muted">Your name comes from your certificate of registration. Only an Administrator can change it after that, so that a certificate and an account can be checked against each other.</p>
       </section>`}
@@ -1647,18 +1646,6 @@ async function renderProfile(main) {
     confirmPasswordInput.required = Boolean(newPasswordInput.value);
   };
   newPasswordInput.oninput();
-  const profileNameForm = document.querySelector("#profileNameForm");
-  if (profileNameForm) profileNameForm.onsubmit = async event => {
-    event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget));
-    try {
-      await api("/api/profile/name", { method: "PUT", body: JSON.stringify(data) });
-      toast("Name saved", "success");
-      await renderProfile(main);
-    } catch (error) {
-      toast(error.message);
-    }
-  };
   document.querySelector("#profileCredentialsForm").onsubmit = async event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
@@ -1882,14 +1869,14 @@ function liveRecordsMarkup(records, selectedIds = new Set(), options = {}, page 
 
 // One order across the product: surname first, the way the class register reads.
 function userSurname(user) {
-  const stored = (user.surname || "").trim();
+  const stored = (user.last_name || user.surname || "").trim();
   if (stored) return stored;
   const parts = String(user.name || "").trim().split(/\s+/);
   return parts.length > 1 ? parts[parts.length - 1] : parts[0] || "";
 }
 
 function userGivenName(user) {
-  const stored = (user.given_name || "").trim();
+  const stored = ([user.first_name, user.middle_name].filter(Boolean).join(" ") || user.given_name || "").trim();
   if (stored) return stored;
   const parts = String(user.name || "").trim().split(/\s+/);
   return parts.length > 1 ? parts.slice(0, -1).join(" ") : "";
@@ -1903,6 +1890,43 @@ function sortUsersBySurname(rows) {
     || collator.compare(String(a.student_id || ""), String(b.student_id || ""))
     || collator.compare(String(a.username || ""), String(b.username || ""))
     || a.id - b.id);
+}
+
+// Renaming an account is the Administrator's alone, and it is done part by
+// part: the register sorts on the last name and a certificate prints the parts
+// separately, so one box would lose which part is which.
+function showRenameAccount(account, onSaved) {
+  const isStudent = account.role === "Student";
+  const dialog = document.createElement("dialog");
+  dialog.id = "renameAccountDialog";
+  dialog.innerHTML = `<form id="renameAccountForm">
+    <h2>Change ${esc(account.name)}'s name</h2>
+    <p class="muted">${isStudent
+      ? "The class register is sorted by last name, so each part is kept on its own."
+      : "This account keeps a single name."}</p>
+    ${isStudent ? `<div class="form-grid name-fields">
+      <label>First name<input name="first_name" maxlength="80" value="${esc(account.first_name || "")}" required></label>
+      <label>Middle name<input name="middle_name" maxlength="80" placeholder="Optional" value="${esc(account.middle_name || "")}"></label>
+      <label>Last name<input name="last_name" maxlength="80" value="${esc(account.last_name || "")}" required></label>
+    </div>` : `<label>Name<input name="name" maxlength="120" value="${esc(account.name || "")}" required></label>`}
+    <div class="form-actions"><button type="button" class="secondary" id="cancelRenameAccount">Cancel</button><button class="primary" type="submit">Save name</button></div>
+  </form>`;
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  const close = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector("#cancelRenameAccount").onclick = close;
+  dialog.querySelector("#renameAccountForm").onsubmit = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const button = event.currentTarget.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      await api(`/api/users/${account.id}`, { method: "PUT", body: JSON.stringify(values) });
+      toast("Name updated", "success");
+      close();
+      onSaved();
+    } catch (error) { button.disabled = false; toast(error.message); }
+  };
 }
 
 // Administration: every account on the system in one list, every class in
@@ -1924,7 +1948,12 @@ async function renderAdmin(main) {
     <div id="classTable"></div></section>
     <dialog id="accountDialog"><form id="accountForm" method="dialog"><h2>Add account</h2>
       <label>Role<select name="role" id="accountRole"><option value="Student">Student</option><option value="Instructor">Instructor</option><option value="Administrator">Administrator</option></select></label>
-      <label>Name<input name="name" maxlength="120" required></label>
+      <div class="form-grid name-fields" id="accountNameParts">
+        <label>First name<input name="first_name" maxlength="80" required></label>
+        <label>Middle name<input name="middle_name" maxlength="80" placeholder="Optional"></label>
+        <label>Last name<input name="last_name" maxlength="80" required></label>
+      </div>
+      <label id="accountFullNameRow" hidden>Name<input name="name" maxlength="120"></label>
       <label>Username<input name="username" minlength="3" maxlength="80" required></label>
       <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
       <label id="accountStudentIdRow">Student ID<input name="student_id" maxlength="30" required></label>
@@ -2038,12 +2067,27 @@ async function renderAdmin(main) {
   const dialog = document.querySelector("#accountDialog");
   const roleField = document.querySelector("#accountRole");
   const studentIdRow = document.querySelector("#accountStudentIdRow");
+  const nameParts = document.querySelector("#accountNameParts");
+  const fullNameRow = document.querySelector("#accountFullNameRow");
+  // A student is entered as three name parts, an instructor as one name, and an
+  // administrator with no name at all: its username identifies it.
   const syncStudentId = () => {
-    const needsId = roleField.value === "Student";
+    const role = roleField.value;
+    const needsId = role === "Student";
     studentIdRow.hidden = !needsId;
     const input = studentIdRow.querySelector("input");
     input.required = needsId;
     if (!needsId) input.value = "";
+    const usesParts = role === "Student";
+    nameParts.hidden = !usesParts;
+    nameParts.querySelectorAll("input").forEach(field => {
+      field.required = usesParts && field.name !== "middle_name";
+      if (!usesParts) field.value = "";
+    });
+    fullNameRow.hidden = role !== "Instructor";
+    const fullName = fullNameRow.querySelector("input");
+    fullName.required = role === "Instructor";
+    if (role !== "Instructor") fullName.value = "";
   };
   roleField.onchange = syncStudentId;
   syncStudentId();
@@ -2090,17 +2134,7 @@ async function renderAdmin(main) {
     const renameButton = event.target.closest("[data-rename-account]");
     if (renameButton) {
       const account = accounts.find(a => String(a.id) === renameButton.dataset.renameAccount);
-      const current = account ? account.name : "";
-      const next = window.prompt("Full name as it should appear, given name first:", current);
-      if (next === null) return;
-      const trimmed = next.trim();
-      if (!trimmed || trimmed === current) return;
-      renameButton.disabled = true;
-      try {
-        await api(`/api/users/${renameButton.dataset.renameAccount}`, { method: "PUT", body: JSON.stringify({ name: trimmed }) });
-        toast("Name updated", "success");
-        renderAdmin(main);
-      } catch (error) { renameButton.disabled = false; toast(error.message); }
+      if (account) showRenameAccount(account, () => renderAdmin(main));
       return;
     }
     const removeButton = event.target.closest("[data-remove-account]");
