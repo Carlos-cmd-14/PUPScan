@@ -178,6 +178,26 @@ function showResultCard(options) {
   resultCardTimer = setTimeout(resultCardDismiss, timeout);
 }
 
+// The check-in card is drawn before the server has answered, so it opens as the
+// card's own shape with the measurement rows still empty and a spinner where
+// the tick will be. The real card replaces it when the answer lands; if the
+// check-in moves on to the pulse it is cleared, so the camera stays uncovered.
+function showCheckInPendingCard() {
+  resultCardDismiss();
+  const host = document.createElement("div");
+  host.id = "resultCardHost";
+  host.className = "result-card-host";
+  host.innerHTML = `<section class="result-card result-card--neutral result-card--pending" role="status" aria-live="polite">
+    ${brandMarkMarkup(20)}
+    <div class="result-card-icon" aria-hidden="true"></div>
+    <h2 id="resultCardTitle">Checking your check-in</h2>
+    <p class="result-card-text">Hold on while the server validates this scan and your location.</p>
+    <ul class="result-card-rows" aria-hidden="true">${Array.from({ length: 2 }, () => `<li>${skBar("42%", 11)}<span class="sk-bar" style="width:34%;height:11px;margin-left:auto"></span></li>`).join("")}</ul>
+    <div class="result-card-progress" aria-hidden="true"></div>
+  </section>`;
+  document.body.appendChild(host);
+}
+
 function esc(value) {
 
   const div = document.createElement("div");
@@ -1062,6 +1082,88 @@ function playViewEnter(main, name) {
   setTimeout(done, 500);
 }
 
+/* ---------------------------------------------------------------------------
+   Skeleton screens.
+   A view swaps in before its data exists: navigate() paints the container and
+   the view's own render then waits on one or two requests. That gap used to be
+   the word "Loading…", which told nobody what was coming. These draw the shape
+   of the view instead - the same grids, panels and rows with the content still
+   empty - and the real markup replaces them the moment the data lands, so
+   nothing here is ever interactive or focusable.
+   --------------------------------------------------------------------------- */
+function skBar(width, height, extra) {
+  return `<span class="sk-bar${extra ? " " + extra : ""}" style="width:${width};height:${height || 12}px"></span>`;
+}
+function skAvatar() {
+  return `<span class="sk-bar sk-avatar"></span>`;
+}
+function skStatGrid(count) {
+  return `<div class="stats-grid">${Array.from({ length: count }, () =>
+    `<article class="stat-card">${skBar("58%", 11)}${skBar("40%", 26, "sk-gap")}</article>`).join("")}</div>`;
+}
+function skListRows(count, options) {
+  const opts = options || {};
+  return Array.from({ length: count }, () =>
+    `<div class="sk-row">${opts.avatar === false ? "" : skAvatar()}<div class="sk-grow">${skBar("62%", 13)}${skBar("44%", 10)}</div>${opts.action === false ? "" : skBar("84px", 34)}</div>`).join("");
+}
+function skTable(headers, rows) {
+  const cells = headers.map((_, index) => `<td>${skBar(index ? "56%" : "72%", 11)}</td>`).join("");
+  const head = headers.map(header => `<th>${esc(header)}</th>`).join("");
+  return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${Array.from({ length: rows }, () => `<tr>${cells}</tr>`).join("")}</tbody></table></div>`;
+}
+function skPanel(titleWidth, body, actionWidth) {
+  return `<section class="panel"><div class="panel-head">${skBar(titleWidth, 16)}${actionWidth ? skBar(actionWidth, 38) : ""}</div>${body}</section>`;
+}
+function skSubjectCards(count) {
+  return `<div class="subject-grid">${Array.from({ length: count }, () =>
+    `<article class="subject-card"><div class="subject-card-banner">${skBar("64px", 18, "sk-on-brand")}</div><div class="subject-card-content">${skBar("72%", 15)}${skBar("88%", 11)}${skBar("54%", 11)}</div><div class="subject-card-footer">${skBar("96px", 32)}</div></article>`).join("")}</div>`;
+}
+function skHero(badge) {
+  return `<section class="dashboard-hero"><div>${skBar("112px", 11, "sk-on-brand")}${skBar("min(420px,86%)", 30, "sk-on-brand sk-gap")}${skBar("min(520px,96%)", 13, "sk-on-brand sk-gap")}${badge ? skBar("150px", 26, "sk-on-brand sk-gap") : ""}</div><div class="hero-actions">${skBar("132px", 42)}${skBar("132px", 42)}</div></section>`;
+}
+function skFormFields(count, height) {
+  return `<div class="sk-form">${Array.from({ length: count }, () => skBar("100%", height || 44)).join("")}</div>`;
+}
+
+// The shape each view paints while it waits. A view with no entry here keeps
+// the plain line, so a page added later still loads without a wrong skeleton.
+function skeletonForView(name, options) {
+  const opts = options || {};
+  const role = (currentUser && currentUser.role) || "Student";
+  let body = "";
+  if (name === "Dashboard") {
+    body = skHero(role === "Student") + skStatGrid(role === "Administrator" ? 5 : 4) +
+      `<div class="dashboard-grid">${skPanel("38%", skListRows(4, { action: false }))}${skPanel("34%", skTable(["Student", "Class", "Status", "Time"], 4))}</div>`;
+  } else if (name === "Students" || name === "Instructors") {
+    const headers = name === "Students" ? ["Name", "Username", "Student ID", "COR", "Status", "Action"] : ["Name", "Username", "ID", "Status", "Action"];
+    body = skPanel("32%", `<div class="toolbar">${skBar("min(360px,100%)", 42)}</div>${skTable(headers, 6)}`, "132px");
+  } else if (name === "Classes" || name === "My Classes") {
+    body = skPanel("34%", `<div class="subject-toolbar">${skBar("100%", 42)}${skBar("100%", 42)}${skBar("100%", 42)}${skBar("100%", 42)}${skBar("100%", 42)}</div>${skSubjectCards(6)}`, "132px");
+  } else if (name === "Monitoring") {
+    body = skStatGrid(4) + skPanel("30%", skTable(["Course", "Code", "Section", "Instructor", "Students"], 5)) +
+      skPanel("30%", skTable(["Session", "Course", "Section", "Date", "Status", "Recorded"], 5));
+  } else if (name === "Attendance Sessions" && opts.monitorSession) {
+    body = `<div class="monitor-grid">${skPanel("46%", skBar("100%", 220))}${skPanel("40%", skListRows(3, { action: false }))}</div>${skPanel("30%", skListRows(4, { action: false }))}`;
+  } else if (name === "Attendance Sessions" || name === "Live Attendance") {
+    body = skPanel("34%", skListRows(5), name === "Attendance Sessions" && role === "Instructor" ? "132px" : "");
+  } else if (name === "My Attendance") {
+    body = skPanel("36%", skTable(["Class", "Status", "Recorded"], 6));
+  } else if (name === "Reports") {
+    body = `<section class="report-hero">${skBar("124px", 11, "sk-on-brand")}${skBar("min(360px,80%)", 28, "sk-on-brand sk-gap")}${skBar("min(560px,96%)", 13, "sk-on-brand sk-gap")}</section>` +
+      `<div class="report-grid">${skPanel("42%", skFormFields(5))}${skPanel("42%", skFormFields(2, 96))}</div>`;
+  } else if (name === "Activity Log") {
+    body = skPanel("30%", `${skBar("46%", 12)}${skTable(["Actor", "Activity", "Details", "Time"], 8)}`, "84px");
+  } else if (name === "Feedback") {
+    body = skPanel("34%", `<div class="sk-form">${skBar("100%", 44)}${skBar("100%", 44)}${skBar("100%", 120)}${skBar("180px", 44)}</div>`);
+  } else if (name === "Notifications") {
+    body = skPanel("30%", skListRows(4, { avatar: false, action: false }));
+  } else if (name === "Edit Profile") {
+    body = skHero(false) + skPanel("30%", skFormFields(3));
+  }
+  if (!body) return `<div class="loading">Loading…</div>`;
+  return `<div class="sk-view" role="status" aria-busy="true"><span class="sk-sr">Loading ${esc(name)}…</span><div aria-hidden="true">${body}</div></div>`;
+}
+
 function navigate(name, options) {
   const opts = options || {};
   page = name;
@@ -1073,7 +1175,7 @@ function navigate(name, options) {
   }
   const main = document.querySelector("#mainContent");
   if (!main) return;
-  main.innerHTML = `<div class="loading">Loading…</div>`;
+  main.innerHTML = skeletonForView(name, options);
   if (name === "Dashboard") renderDashboard(main);
   else if (name === "Edit Profile") renderProfile(main);
   else if (name === "Students" || name === "Instructors") renderUsers(main, name === "Students" ? "Student" : "Instructor");
@@ -2861,9 +2963,14 @@ function renderScanner(main) {
           if(!token) throw new Error("Invalid PUPScan QR code");
           message.textContent="Requesting location to validate this scan…";
           const {position,error:locationError}=await getAttendanceLocation();
+          message.textContent="Validating this check-in…";
+          showCheckInPendingCard();
           const result=await api("/api/attendance/scan",{method:"POST",body:JSON.stringify({token,location:position})});
           setStep("scan","done");
           if(result.pulse_required){
+            // The card would sit over the camera view, and the rhythm needs the
+            // whole screen, so the wait for the pulse is reported in the page.
+            resultCardDismiss();
             // The camera is already open and already pointed at the screen, so the
             // same session carries on into watching for the rhythm.
             setStep("pulse","current");
@@ -2900,6 +3007,7 @@ function renderScanner(main) {
           button.textContent="Attendance submitted";
           showCheckInResultCard(result);
         } catch(e) {
+          resultCardDismiss();
           message.textContent=e.message;
           scanInProgress=false;
         }
