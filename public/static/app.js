@@ -744,7 +744,7 @@ function renderShell() {
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy?from=app" >Data Policy</a><a href="/terms?from=app">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
     <div class="workspace">
-      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar avatar-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu">${esc(initials(currentUser.name))}</button><div class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></div><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
+      <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar-control" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu"><span class="avatar-stack"><span class="avatar avatar-button">${esc(initials(currentUser.name))}</span><span class="avatar-chevron" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" focusable="false"><path d="M2.2 4.4 6 8.2l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span><span class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></span></button><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
     </div>
     ${tabbarMarkup()}
@@ -1055,6 +1055,51 @@ function localDateValue() {
   now.setMinutes(now.getMinutes()-now.getTimezoneOffset());
   return now.toISOString().slice(0,10);
 }
+// Banner colours a class can be given. A fixed row of presets rather than a
+// colour wheel: every one is checked against both text tones, so a banner can
+// never come out unreadable. Null on a class means the default burgundy.
+const BANNER_PRESETS = [
+  { hex: "#8B1538", name: "Burgundy" },
+  { hex: "#70102D", name: "Deep wine" },
+  { hex: "#B03A54", name: "Raspberry" },
+  { hex: "#D2697E", name: "Rose" },
+  { hex: "#1F4E79", name: "Navy" },
+  { hex: "#2C6FA8", name: "Blue" },
+  { hex: "#0F6B5C", name: "Teal" },
+  { hex: "#2E7D4F", name: "Green" },
+  { hex: "#7A4B12", name: "Bronze" },
+  { hex: "#9A6800", name: "Amber" },
+  { hex: "#4A3C8C", name: "Indigo" },
+  { hex: "#5B4B57", name: "Slate" },
+];
+// Which text tone a swatch takes is measured, not guessed: the lighter of the
+// two inks by WCAG contrast wins, so a new preset cannot land unreadable.
+function bannerInk(hex) {
+  const value = String(hex || "").replace("#", "");
+  const channel = index => {
+    const part = parseInt(value.slice(index, index + 2), 16) / 255;
+    return part <= 0.03928 ? part / 12.92 : Math.pow((part + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+  const againstWhite = 1.05 / (luminance + 0.05);
+  const againstBlack = (luminance + 0.05) / 0.06;
+  return againstWhite >= againstBlack ? "light" : "dark";
+}
+function bannerAttributes(course) {
+  const colour = course && course.banner_color ? String(course.banner_color) : "";
+  if (!/^#[0-9a-fA-F]{6}$/.test(colour)) return "";
+  return ` style="background:${colour}" data-tone="${bannerInk(colour)}"`;
+}
+function bannerSwatchesMarkup() {
+  return `<fieldset class="banner-picker"><legend>Banner colour</legend>
+      <div class="banner-swatches" role="radiogroup" aria-label="Banner colour">
+        <button type="button" class="banner-swatch banner-swatch--default" data-banner-color="" aria-pressed="true">Default</button>
+        ${BANNER_PRESETS.map(preset => `<button type="button" class="banner-swatch" data-banner-color="${preset.hex}" aria-pressed="false" style="background:${preset.hex}" aria-label="${esc(preset.name)}" title="${esc(preset.name)}"></button>`).join("")}
+      </div>
+      <input type="hidden" name="banner_color" value="">
+    </fieldset>`;
+}
+
 function subjectInitials(name) {
   const words = String(name || "").match(/[A-Za-z0-9]+/g) || [];
   const trailingNumbers = [];
@@ -1838,9 +1883,9 @@ function bindSubjectBrowser(main, classes, { isStudent, isAdministrator, emptyMe
           : `<span class="chip">${course.students} students</span>${reviewButton}`;
       const removeButton = isStudent
         ? ""
-        : `<button class="quiet-action" data-remove-class="${course.id}">Remove</button>`;
+        : `<button class="remove-class-action" data-remove-class="${course.id}">Remove class</button>`;
       return `<article class="subject-card">
-        <div class="subject-card-banner"><span>${esc(subjectInitials(course.name))}</span><small>${esc(course.year_level || "Other")}</small></div>
+        <div class="subject-card-banner"${bannerAttributes(course)}><span>${esc(subjectInitials(course.name))}</span><small>${esc(course.year_level || "Other")}</small></div>
         <div class="subject-card-content"><h3>${esc(course.name)}</h3>
           <p><strong>Section</strong> ${esc(course.section)}</p>
           <p><strong>Instructor</strong> ${esc(course.instructor || "Unassigned")}</p>
@@ -1985,6 +2030,7 @@ async function renderClasses(main) {
       <label>Room <span class="field-optional">Optional</span><input name="room" maxlength="60"></label>
       <label>Schedule <span class="field-optional">Optional</span><input name="schedule" maxlength="120" placeholder="e.g. Mon & Wed · 10:00 AM"></label>
       ${isAdministrator ? `<label>Instructor<select name="instructor_id" required><option value="">Select an instructor</option>${users.map(user => `<option value="${user.id}">${esc(user.name)}</option>`).join("")}</select></label>` : ""}
+      ${bannerSwatchesMarkup()}
       <div class="form-actions"><button type="button" id="cancelClass" class="secondary">Cancel</button><button class="primary">Create class</button></div>
     </form></dialog>
     <dialog id="enrollmentRequestsDialog" aria-labelledby="enrollmentRequestsTitle">
@@ -1992,6 +2038,15 @@ async function renderClasses(main) {
       <div id="enrollmentRequestsList"></div>
     </dialog></section>`;
 
+  const swatchRow = document.querySelector("#classDialog .banner-swatches");
+  const bannerField = document.querySelector("#classDialog input[name=banner_color]");
+  if (swatchRow) swatchRow.onclick = event => {
+    const swatch = event.target.closest("[data-banner-color]");
+    if (!swatch) return;
+    bannerField.value = swatch.dataset.bannerColor;
+    swatchRow.querySelectorAll("[data-banner-color]").forEach(node =>
+      node.setAttribute("aria-pressed", String(node === swatch)));
+  };
   document.querySelector("#addClass").onclick = () => document.querySelector("#classDialog").showModal();
   document.querySelector("#cancelClass").onclick = () => document.querySelector("#classDialog").close();
   document.querySelector("#closeEnrollmentRequests").onclick = () => document.querySelector("#enrollmentRequestsDialog").close();
