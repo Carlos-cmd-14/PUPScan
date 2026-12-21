@@ -162,6 +162,10 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .dashboard-note h2{margin:0}
 /* A certificate the app would not take: the reasons sit together, one line per
    failed check, so nothing is buried in a toast that disappears. */
+/* The anonymity promise, where the student reads it: above the box they type in,
+   not in small print under it. */
+.feedback-anon{margin:0 0 16px;padding:12px 14px;border:1px solid #e4d2d9;border-left:4px solid var(--burgundy);border-radius:var(--radius-10);background:#fdf7f9;color:var(--ink);font-size:var(--font-sm);line-height:1.6}
+[data-theme="dark"] .feedback-anon{background:#2a1319;border-color:#5d2a34;border-left-color:var(--burgundy)}
 .cor-refusal{margin:14px 0 0;padding:14px 16px;border:1px solid #f0cdd2;border-radius:var(--radius-12);background:#fff6f7}
 .cor-refusal-title{margin:0 0 6px;color:var(--burgundy-dark);font-weight:800}
 .cor-refusal ul{display:grid;gap:8px;margin:10px 0;padding-left:18px}
