@@ -769,6 +769,11 @@ function renderShell() {
     button.setAttribute("aria-expanded", String(isOpen));
   };
   navigate(page);
+  const hintHost = document.querySelector("#mainContent");
+  if (hintHost) {
+    new MutationObserver(() => applySearchHints(hintHost)).observe(hintHost, { childList: true, subtree: true });
+    applySearchHints(hintHost);
+  }
 }
 
 // Notifications: a fixed button in the header, never a place in the sidebar.
@@ -1208,6 +1213,18 @@ function skeletonForView(name, options) {
   if (!body) return `<div class="loading">Loading…</div>`;
   return `<div class="sk-view" role="status" aria-busy="true"><span class="sk-sr">Loading ${esc(name)}…</span><div aria-hidden="true">${body}</div></div>`;
 }
+
+// A placeholder is one line and cannot wrap, so a long search hint gets cut
+// off in a phone-width field. Each such field carries a short hint for narrow
+// screens; the long one comes back as soon as there is room for it.
+const narrowHintQuery = window.matchMedia("(max-width: 680px)");
+function applySearchHints(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  scope.querySelectorAll("input[data-hint-wide]").forEach(field => {
+    field.placeholder = narrowHintQuery.matches ? (field.dataset.hintNarrow || field.dataset.hintWide) : field.dataset.hintWide;
+  });
+}
+narrowHintQuery.addEventListener("change", () => applySearchHints());
 
 function navigate(name, options) {
   const opts = options || {};
@@ -1689,7 +1706,7 @@ function sortUsersBySurname(rows) {
 async function renderUsers(main, role) {
   const users = sortUsersBySurname(await api(`/api/users?role=${role}`, { method:"GET" }));
   main.innerHTML = `<section class="panel"><div class="panel-head"><h2>${role} management</h2><button id="addUser" class="primary">Add ${role.toLowerCase()}</button></div>
-    <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, student ID, or class" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
+    <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, student ID, or class" data-hint-wide="Search name, username, student ID, or class" data-hint-narrow="Search name, username, or ID" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
     <div id="userTable"></div><div id="userPager" class="list-pager"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
       <label>Name<input name="name" maxlength="120" required></label><label>Username<input name="username" minlength="3" maxlength="80" required></label>
@@ -1749,6 +1766,7 @@ async function renderUsers(main, role) {
       actions.className="row-actions";
       actions.append(button,remove);
       row.lastElementChild.replaceChildren(actions);
+      row.lastElementChild.classList.add("cell-action");
     });
     userPager.innerHTML = rows.length <= USER_PAGE_SIZE ? "" : `<span class="list-pager-count">Showing ${start + 1}–${start + shown.length} of ${rows.length}</span>
       <div class="list-pager-actions"><button type="button" class="secondary" id="userPrev"${page === 1 ? " disabled" : ""}>Previous</button>
@@ -1808,7 +1826,7 @@ function subjectBrowserMarkup(classes) {
   const years = [...new Set(classes.map(c => c.year_level || "Other"))]
     .sort((a, b) => YEAR_LEVELS.indexOf(a) - YEAR_LEVELS.indexOf(b));
   return `<div class="subject-toolbar">
-    <label class="subject-search">Search subjects<input id="subjectSearch" type="search" placeholder="Name, code, section, or instructor"></label>
+    <label class="subject-search">Search subjects<input id="subjectSearch" type="search" placeholder="Name, code, section, or instructor" data-hint-wide="Name, code, section, or instructor" data-hint-narrow="Name, code, or section"></label>
     <label>Year level<select id="subjectYearFilter"><option value="">All years</option>${years.map(year => `<option value="${esc(year)}">${esc(year === "Other" ? "Other or not specified" : year)}</option>`).join("")}</select></label>
     <label>Section<select id="subjectSectionFilter"><option value="">All sections</option>${sections.map(section => `<option value="${esc(section)}">${esc(section)}</option>`).join("")}</select></label>
     <label>Group by<select id="subjectGroup"><option value="year">Year level</option><option value="section">Section</option><option value="none">No grouping</option></select></label>

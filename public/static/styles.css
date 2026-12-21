@@ -933,6 +933,19 @@ th{background:var(--warm-tint)}
   .table-wrap td:empty{display:none}
   .table-wrap td>*{min-width:0}
   .table-wrap .row-actions{justify-content:flex-start;flex-wrap:wrap}
+  /* A row action is a button, not a value. On the stacked card it moves to
+     the foot of the card as a full-width button - the destructive ones in
+     the red outline the class cards already use, the rest in a neutral
+     outline - so an action never reads as another field of data. */
+  .table-wrap td.cell-action{position:static;margin-top:var(--space-10);padding:var(--space-10) 0 0;border-top:1px solid var(--line)}
+  .table-wrap td.cell-action::before{display:none}
+  .table-wrap td.cell-action .row-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--space-8);justify-content:stretch}
+  .table-wrap td.cell-action button{width:100%;min-height:40px;padding:8px 12px;border:1px solid rgba(127,127,140,.42);border-radius:var(--radius-8);background:transparent;color:var(--ink);font-size:var(--text-12);font-weight:700}
+  .table-wrap td.cell-action button.quiet-action{border-color:rgba(168,34,64,.45);color:#a82240}
+  .table-wrap td.cell-action button.quiet-action:hover,.table-wrap td.cell-action button.quiet-action:focus-visible{background:#a82240;border-color:#a82240;color:#fff}
+  [data-theme="dark"] .table-wrap td.cell-action button{border-color:rgba(255,255,255,.22)}
+  [data-theme="dark"] .table-wrap td.cell-action button.quiet-action{color:#FF9DA9;border-color:rgba(224,58,78,.5)}
+  [data-theme="dark"] .table-wrap td.cell-action button.quiet-action:hover,[data-theme="dark"] .table-wrap td.cell-action button.quiet-action:focus-visible{background:#E03A4E;border-color:#E03A4E;color:#1A0709}
   [data-theme="dark"] .table-wrap tbody tr{background:rgba(255,255,255,.035)}
 }
 
