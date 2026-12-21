@@ -3359,20 +3359,19 @@ def create_app():
                         })
 
     @app.get("/api/feedback")
-    @roles_required("Instructor", "Administrator")
+    @roles_required("Instructor")
     def feedback_overview():
-        """The read side of feedback: what the students actually said.
+        """The read side of feedback: what the students said about an instructor.
 
-        An instructor reads the classes assigned to them, an administrator reads
-        every class. Counts and averages come from the same rows the list draws
-        from, so the summary and the submissions cannot disagree.
+        Feedback is about teaching, so it belongs to the instructor who teaches
+        the class. An Administrator has no classes and no business reading it,
+        and the refusal here is what makes that true rather than a hidden menu
+        item. Counts and averages come from the same rows the list draws from, so
+        the summary and the submissions cannot disagree.
         """
-        if current_user.role == "Administrator":
-            classes = Class.query.order_by(Class.name, Class.section).all()
-        else:
-            classes = Class.query.filter_by(instructor_id=current_user.id).order_by(
-                Class.name, Class.section
-            ).all()
+        classes = Class.query.filter_by(instructor_id=current_user.id).order_by(
+            Class.name, Class.section
+        ).all()
 
         selected = None
         raw_class = str(request.args.get("class_id", "")).strip()
@@ -3383,9 +3382,9 @@ def create_app():
                 return jsonify(error="Select a valid class"), 400
             selected = next((c for c in classes if c.id == class_id), None)
             if selected is None:
-                # An instructor asking about a class that exists but is not theirs
-                # is a different answer from a class that does not exist at all.
-                if current_user.role == "Instructor" and db.session.get(Class, class_id):
+                # A class that exists but is not theirs is a different answer from
+                # a class that does not exist at all.
+                if db.session.get(Class, class_id):
                     return jsonify(error="You can only read feedback for your own classes"), 403
                 return jsonify(error="Class not found"), 404
 
