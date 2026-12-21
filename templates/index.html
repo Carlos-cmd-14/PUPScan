@@ -41,6 +41,9 @@
   <div id="app"></div>
   <div id="toast" class="toast hidden" role="status"></div>
   <script src="/static/pulse.js?v=pulse-1"></script>
-  <script src="/static/app.js?v=clean-1"></script>
+  <!-- Pipiu 0.1.1 (MIT), vendored: the app has no bundler, and a sound library
+       that fails to load must never take the scan flow with it. -->
+  <script src="/static/vendor/pipiu.global.js?v=pipiu-0-1-1"></script>
+  <script src="/static/app.js?v=sounds-1"></script>
 </body>
 </html>
