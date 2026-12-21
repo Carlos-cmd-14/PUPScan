@@ -1593,14 +1593,17 @@ async function renderProfile(main) {
         <h1>${esc(profile.name)}</h1><p>Update your account sign-in details and profile picture here.</p></div>
     </section>
     <div class="profile-grid">
-      <section class="panel"><h2>Your name</h2>
+      ${profile.role === "Administrator" ? `<section class="panel"><h2>Your name</h2>
         <p class="muted">Your class register is sorted by surname, so it is worth getting this right.${profile.name_split_uncertain ? " This name was split automatically and could not be read with certainty, so please check it." : ""}</p>
         <form id="profileNameForm">
           <label>Given name<input name="given_name" value="${esc(profile.given_name || "")}" maxlength="80" required></label>
           <label>Surname<input name="surname" value="${esc(profile.surname || "")}" maxlength="80" required></label>
           <button class="primary" type="submit">Save name</button>
         </form>
-      </section>
+      </section>` : `<section class="panel"><h2>Your name</h2>
+        <p class="muted">${esc(profile.name)}</p>
+        <p class="muted">Your name comes from your certificate of registration. Only an Administrator can change it after that, so that a certificate and an account can be checked against each other.</p>
+      </section>`}
       <section class="panel"><h2>Account details</h2>
         <form id="profileCredentialsForm">
           <label>Username<input name="username" value="${esc(profile.username)}" minlength="3" maxlength="80" required></label>
@@ -1633,7 +1636,8 @@ async function renderProfile(main) {
     confirmPasswordInput.required = Boolean(newPasswordInput.value);
   };
   newPasswordInput.oninput();
-  document.querySelector("#profileNameForm").onsubmit = async event => {
+  const profileNameForm = document.querySelector("#profileNameForm");
+  if (profileNameForm) profileNameForm.onsubmit = async event => {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.currentTarget));
     try {
@@ -1941,6 +1945,12 @@ async function renderAdmin(main) {
       toggle.dataset.toggle = String(account.id);
       toggle.dataset.active = String(account.active);
       toggle.textContent = account.active ? "Deactivate" : "Activate";
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "text-button";
+      rename.dataset.renameAccount = String(account.id);
+      rename.textContent = "Rename";
+      rename.setAttribute("aria-label", `Change ${account.name}'s name`);
       const remove = document.createElement("button");
       remove.type = "button";
       remove.className = "quiet-action";
@@ -1949,7 +1959,7 @@ async function renderAdmin(main) {
       remove.setAttribute("aria-label", `Remove ${account.name}`);
       const actions = document.createElement("div");
       actions.className = "row-actions";
-      actions.append(toggle, remove);
+      actions.append(rename, toggle, remove);
       const cell = row.lastElementChild;
       cell.replaceChildren(actions);
       cell.classList.add("cell-action");
@@ -2012,6 +2022,22 @@ async function renderAdmin(main) {
   };
 
   accountTable.addEventListener("click", async event => {
+    const renameButton = event.target.closest("[data-rename-account]");
+    if (renameButton) {
+      const account = accounts.find(a => String(a.id) === renameButton.dataset.renameAccount);
+      const current = account ? account.name : "";
+      const next = window.prompt("Full name as it should appear, given name first:", current);
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed || trimmed === current) return;
+      renameButton.disabled = true;
+      try {
+        await api(`/api/users/${renameButton.dataset.renameAccount}`, { method: "PUT", body: JSON.stringify({ name: trimmed }) });
+        toast("Name updated", "success");
+        renderAdmin(main);
+      } catch (error) { renameButton.disabled = false; toast(error.message); }
+      return;
+    }
     const removeButton = event.target.closest("[data-remove-account]");
     if (removeButton) {
       const account = accounts.find(a => String(a.id) === removeButton.dataset.removeAccount);
