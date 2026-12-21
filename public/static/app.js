@@ -21,6 +21,9 @@ const CHECK_IN_MESSAGES = {
   not_enrolled: "You are not enrolled in this class, so attendance cannot be recorded for you.",
 };
 const externalScriptLoads = new Map();
+// One wording for the certificate state, used by the Admin page, the Students
+// table and the student's own profile, so the three cannot drift apart.
+const COR_WORD = { approved: "Verified", flagged: "Flagged", awaiting: "Awaiting review" };
 const YEAR_LEVELS = ["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other"];
 const SUBJECT_INITIAL_IGNORED_WORDS = new Set(["a", "an", "and", "for", "in", "of", "on", "the", "to"]);
 
@@ -1571,12 +1574,16 @@ async function renderProfile(main) {
     : `<span>${esc(initials(profile.name))}</span>`;
   const verification = profile.role === "Student"
     ? `<section class="profile-verification">
-        <div><span class="hero-eyebrow">Student status</span><h2>${profile.cor_uploaded ? "Certificate on file" : "No certificate yet"}</h2>
-        <p>${profile.cor_uploaded
-          ? "Your certificate is uploaded. An administrator has not reviewed it yet, so it is not the same as being verified."
-          : "Upload your certificate of registration as a PDF and the app will read your details out of it for you to check."}</p>
+        <div><span class="hero-eyebrow">Student status</span><h2>${profile.cor_status === "approved" ? "Verified" : profile.cor_status === "flagged" ? "Your certificate needs attention" : profile.cor_uploaded ? "Certificate on file" : "No certificate yet"}</h2>
+        <p>${profile.cor_status === "approved"
+          ? "An administrator has reviewed your certificate and verified your account."
+          : profile.cor_status === "flagged"
+            ? esc(profile.cor_decision_note || "An administrator needs you to check your certificate.")
+            : profile.cor_uploaded
+              ? "Your certificate is uploaded and waiting for an administrator to review it."
+              : "Upload your certificate of registration as a PDF and the app will read your details out of it for you to check."}</p>
         ${profile.cor_uploaded_at ? `<small>Uploaded ${esc(new Date(profile.cor_uploaded_at).toLocaleString())}</small>` : ""}</div>
-        <span class="chip ${profile.cor_uploaded ? "amber" : "amber"}">${profile.cor_uploaded ? "Awaiting review" : "Not uploaded"}</span>
+        <span class="chip ${profile.cor_status === "approved" ? "green" : profile.cor_status === "flagged" ? "red" : "amber"}">${profile.cor_status === "approved" ? "Verified" : profile.cor_status === "flagged" ? "Flagged" : profile.cor_uploaded ? "Awaiting review" : "Not uploaded"}</span>
       </section>
       <section class="panel"><h2>Certificate of registration</h2>
         <p class="muted">Upload your certificate as a PDF (5 MB maximum). The school generates these, so the app can read the details out of it and fill the form in for you to check. A new upload replaces the previous certificate.</p>
@@ -1935,16 +1942,45 @@ async function renderAdmin(main) {
       if (clear) clear.onclick = () => { accountSearch.value = ""; accountSearch.focus(); drawAccounts(); };
       return;
     }
-    accountTable.innerHTML = table(["Name", "Username", "Role", "Status", "Action"],
-      shown.map(account => [account.name, account.username, account.role, account.active ? "Active" : "Inactive", ""]));
+    accountTable.innerHTML = table(["Name", "Username", "Role", "COR", "Status", "Action"],
+      shown.map(account => {
+        let cor = "—";
+        if (account.role === "Student") {
+          if (!account.cor_uploaded) cor = "Not uploaded";
+          else {
+            cor = COR_WORD[account.cor_status] || "Awaiting review";
+            if (account.cor_campus_mismatch) cor += " · campus differs";
+          }
+        }
+        return [account.name, account.username, account.role, cor, account.active ? "Active" : "Inactive", ""];
+      }));
     accountTable.querySelectorAll("tbody tr").forEach((row, index) => {
       const account = shown[index];
+      const actionsExtra = [];
       const toggle = document.createElement("button");
       toggle.type = "button";
       toggle.className = "text-button";
       toggle.dataset.toggle = String(account.id);
       toggle.dataset.active = String(account.active);
       toggle.textContent = account.active ? "Deactivate" : "Activate";
+      if (account.role === "Student" && account.cor_uploaded) {
+        if (account.cor_status !== "approved") {
+          const approve = document.createElement("button");
+          approve.type = "button";
+          approve.className = "text-button";
+          approve.dataset.corApprove = String(account.id);
+          approve.textContent = "Approve COR";
+          actionsExtra.push(approve);
+        }
+        if (account.cor_status !== "flagged") {
+          const flag = document.createElement("button");
+          flag.type = "button";
+          flag.className = "quiet-action";
+          flag.dataset.corFlag = String(account.id);
+          flag.textContent = "Flag COR";
+          actionsExtra.push(flag);
+        }
+      }
       const rename = document.createElement("button");
       rename.type = "button";
       rename.className = "text-button";
@@ -1959,7 +1995,7 @@ async function renderAdmin(main) {
       remove.setAttribute("aria-label", `Remove ${account.name}`);
       const actions = document.createElement("div");
       actions.className = "row-actions";
-      actions.append(rename, toggle, remove);
+      actions.append(...actionsExtra, rename, toggle, remove);
       const cell = row.lastElementChild;
       cell.replaceChildren(actions);
       cell.classList.add("cell-action");
@@ -2022,6 +2058,31 @@ async function renderAdmin(main) {
   };
 
   accountTable.addEventListener("click", async event => {
+    const approveButton = event.target.closest("[data-cor-approve]");
+    if (approveButton) {
+      approveButton.disabled = true;
+      try {
+        await api(`/api/users/${approveButton.dataset.corApprove}/cor-status`, { method: "PUT", body: JSON.stringify({ status: "approved" }) });
+        toast("Certificate approved", "success");
+        renderAdmin(main);
+      } catch (error) { approveButton.disabled = false; toast(error.message); }
+      return;
+    }
+    const flagButton = event.target.closest("[data-cor-flag]");
+    if (flagButton) {
+      const account = accounts.find(a => String(a.id) === flagButton.dataset.corFlag);
+      const reason = window.prompt(`Why is ${account ? account.name + "'s" : "this"} certificate being flagged? The student sees this.`);
+      if (reason === null) return;
+      const note = reason.trim();
+      if (!note) { toast("A reason is needed to flag a certificate"); return; }
+      flagButton.disabled = true;
+      try {
+        await api(`/api/users/${flagButton.dataset.corFlag}/cor-status`, { method: "PUT", body: JSON.stringify({ status: "flagged", note }) });
+        toast("Certificate flagged", "success");
+        renderAdmin(main);
+      } catch (error) { flagButton.disabled = false; toast(error.message); }
+      return;
+    }
     const renameButton = event.target.closest("[data-rename-account]");
     if (renameButton) {
       const account = accounts.find(a => String(a.id) === renameButton.dataset.renameAccount);
@@ -2141,7 +2202,7 @@ async function renderUsers(main, role) {
       return;
     }
     userTable.innerHTML=table(headers,shown.map(u=>role==="Student"
-      ? [u.name,u.username,u.student_id||"Not assigned",u.cor_uploaded?"Uploaded":"Not uploaded",u.active?"Active":"Inactive",""]
+      ? [u.name,u.username,u.student_id||"Not assigned",u.cor_uploaded?(COR_WORD[u.cor_status]||"Awaiting review"):"Not uploaded",u.active?"Active":"Inactive",""]
       : [u.name,u.username,u.student_id||"Not assigned",u.active?"Active":"Inactive",""]));
     userTable.querySelectorAll("tbody tr").forEach((row,index)=>{
       const user=shown[index];
