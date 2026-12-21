@@ -1150,10 +1150,19 @@ def _per_student_totals(records, students):
 
 
 def create_app():
-    is_vercel = bool(os.environ.get("VERCEL"))
+    # A hosted deployment is a different animal from a laptop: its filesystem is
+    # thrown away on every deploy, so a key that changes and a database that
+    # lives in a file both look healthy until the day they lose everything. The
+    # guards below refuse to start rather than pretend.
+    is_production = bool(
+        os.environ.get("RENDER")
+        or os.environ.get("RENDER_SERVICE_ID")
+        or os.environ.get("PUPSCAN_ENV") == "production"
+        or os.environ.get("FLASK_ENV") == "production"
+    )
     app = Flask(
         __name__,
-        static_folder=None if is_vercel else "public/static",
+        static_folder="public/static",
         static_url_path="/static",
     )
     tls_cert = os.environ.get("PUPSCAN_TLS_CERT", "").strip()
@@ -1165,17 +1174,12 @@ def create_app():
     if tls_key and not os.path.isfile(tls_key):
         raise ValueError("PUPSCAN_TLS_KEY must point to an existing private key file")
     secret_key = os.environ.get("PUPSCAN_SECRET_KEY", "").strip()
-    if is_vercel and not secret_key:
-        raise ValueError("PUPSCAN_SECRET_KEY must be set on Vercel")
-    # Production is a hosted environment. Locally the sqlite fallback is
-    # convenient; on a host it means a silent, total loss of records on the
-    # next deploy, so refuse to start instead of looking healthy.
-    is_production = bool(
-        os.environ.get("RENDER")
-        or os.environ.get("RENDER_SERVICE_ID")
-        or os.environ.get("PUPSCAN_ENV") == "production"
-        or os.environ.get("FLASK_ENV") == "production"
-    )
+    if is_production and not secret_key:
+        raise ValueError(
+            "PUPSCAN_SECRET_KEY is not set. On a host the key has to be fixed: a "
+            "generated one changes on every restart, which silently signs everyone "
+            "out and invalidates every form token."
+        )
     if is_production and not os.environ.get("DATABASE_URL", "").strip():
         raise ValueError(
             "DATABASE_URL is not set. This deployment would fall back to a local "
@@ -1185,8 +1189,12 @@ def create_app():
     database_url = normalize_database_url(
         os.environ.get("DATABASE_URL", "sqlite:///pupscan.db")
     )
-    if is_vercel and database_url.startswith("sqlite:"):
-        raise ValueError("Set DATABASE_URL to a persistent PostgreSQL database on Vercel")
+    if is_production and database_url.startswith("sqlite:"):
+        raise ValueError(
+            "DATABASE_URL points at a sqlite file. On a host that file is wiped on "
+            "every deploy, so set DATABASE_URL to the persistent PostgreSQL "
+            "connection string."
+        )
     app.config.update(
         SECRET_KEY=secret_key or secrets.token_hex(32),
         # Two-factor is built but switched off until it is turned on for the
@@ -1198,7 +1206,7 @@ def create_app():
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=(
             bool(tls_cert)
-            or is_vercel
+            or is_production
             or os.environ.get("PUPSCAN_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
         ),
         MAX_CONTENT_LENGTH=MAX_PROFILE_UPLOAD_SIZE + 1024 * 1024,
