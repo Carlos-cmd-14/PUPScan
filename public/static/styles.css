@@ -790,6 +790,10 @@ th{background:var(--warm-tint)}
 .select-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .select-caret{flex:0 0 18px;width:18px;height:18px;fill:none;stroke:var(--muted);stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform var(--motion-fast) var(--ease-standard)}
 .select-trigger[aria-expanded="true"] .select-caret{transform:rotate(180deg)}
+/* A list opened inside a dialog: anchored under its own field, so it moves
+   with the dialog and never depends on how the browser treats transforms. */
+.select-popup.select-popup-inline{position:absolute;top:calc(100% + 4px);left:0;right:0;min-width:100%;max-width:100%;max-height:min(260px,42vh);z-index:6}
+.select-popup.select-popup-inline.select-popup-up{top:auto;bottom:calc(100% + 4px)}
 .select-popup{position:fixed;z-index:1200;padding:6px;border:1px solid var(--line);border-radius:var(--radius-10);background:var(--card);box-shadow:0 18px 44px rgba(20,10,14,.28);overflow-y:auto;overscroll-behavior:contain}
 .select-option{padding:9px 10px;border-radius:var(--radius-6);color:var(--ink);font-size:var(--text-13);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .select-option.is-active{background:var(--burgundy-soft)}
