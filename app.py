@@ -989,6 +989,35 @@ def create_app():
     def index():
         return render_template("index.html")
 
+    # A one-time claim, because production may have no Administrator at all and
+    # Render's free tier offers no shell to run make_admin.py. While no account
+    # holds the Administrator role, a signed-in account can claim it. The moment
+    # one exists the claim is refused, so it cannot be used against the owner
+    # later. Nothing about it is a secret, and every claim is audited.
+    @app.get("/api/admin-claim")
+    @login_required
+    def admin_claim_status():
+        exists = User.query.filter_by(role="Administrator").count() > 0
+        return jsonify(claimable=not exists, role=current_user.role)
+
+    @app.post("/api/admin-claim")
+    @login_required
+    @limiter.limit("5 per hour")
+    def claim_administrator():
+        if User.query.filter_by(role="Administrator").count() > 0:
+            return jsonify(error="An Administrator already exists"), 409
+        if current_user.role == "Administrator":
+            return jsonify(claimed=False, role=current_user.role)
+        current_user.role = "Administrator"
+        record_audit(
+            current_user.id,
+            "administrator_claimed",
+            current_user.username,
+            subject_user_id=current_user.id,
+        )
+        db.session.commit()
+        return jsonify(claimed=True, role="Administrator")
+
     # The Admin page has its own address so a typed URL or a reload lands on it.
     # It is refused for everyone else exactly the way the admin-only APIs are:
     # a signed-out visitor gets the shell (and the sign-in form), a signed-in
