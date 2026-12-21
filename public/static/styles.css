@@ -1,3 +1,7 @@
+/* The hidden attribute has to win over a component's own display rule, or a
+   field that is meant to be gone still takes up a row in the form. */
+[hidden]{display:none !important}
+
 /* Sizing scale. Every value here is the value the sheet already used, so
    nothing moves: the point is that there is one place to change it. */
 :root{
@@ -113,6 +117,10 @@ table{font-size:var(--font-xs)}
 @media(max-width:680px){.mobile-brand-icon{display:block}.topbar-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[required])::before,label:has(> textarea[required])::before,label.required-field::before{content:"* ";color:#b42318;font-weight:800}
 .field-optional{color:var(--muted);font-size:var(--font-xs);font-weight:500}
+/* A name entered as parts: first, middle, last across one row where there is
+   room, and stacked on a phone so no label is squeezed. */
+.name-fields{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:680px){.name-fields{grid-template-columns:1fr}}
 .legal-links{display:flex;justify-content:center;flex-wrap:wrap;gap:var(--space-10);font-size:var(--font-xs)}
 .legal-links a{display:flex;flex:1 1 140px;align-items:center;justify-content:center;min-height:44px;padding:10px 12px;border:1px solid #e9cbd5;border-radius:var(--radius-8);background:#fff8fa;color:var(--burgundy);font-weight:700;text-align:center;text-decoration:none;transition:background .15s,border-color .15s,transform .15s}
 .legal-links a:hover{border-color:#d8aab9;background:var(--burgundy-soft);transform:translateY(-1px)}
@@ -150,7 +158,9 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .hero-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--space-8)}
 .hero-actions .secondary{border-color:#ffffff80;background:#ffffff;color:var(--burgundy-dark);white-space:nowrap}
 .hero-badge{margin-top:14px}
-.dashboard-note{display:flex;align-items:center;gap:var(--space-14);margin:0 0 18px;padding:16px 18px;border:1px solid #ead4dc;border-radius:var(--radius-12);background:#fff8fa;color:var(--ink)}
+.dashboard-note{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-10);margin:0 0 18px;padding:16px 18px;border:1px solid #ead4dc;border-radius:var(--radius-12);background:#fff8fa;color:var(--ink)}
+.dashboard-note h2{margin:0}
+.dashboard-note p{margin:0;max-width:56ch;color:#57515a;line-height:1.6}
 .dashboard-note strong{color:var(--burgundy-dark);white-space:nowrap}
 .dashboard-note span{flex:1;color:#57515a}
 .dashboard-caption{margin:-6px 0 18px;color:var(--muted);font-size:var(--font-xs)}
