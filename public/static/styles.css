@@ -168,7 +168,7 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .upload-form{display:grid;gap:var(--space-8)}
 .upload-form input[type=file]{height:auto;padding:var(--space-8)}
 .upload-form .primary{justify-self:start}
-@media(max-width:680px){.dashboard-hero{align-items:flex-start;flex-direction:column}.hero-actions{justify-content:flex-start}.dashboard-note{align-items:flex-start;flex-direction:column}.dashboard-note strong{white-space:normal}.profile-grid{grid-template-columns:1fr}.profile-hero{flex-direction:row;align-items:center}.profile-photo{flex-basis:72px;width:72px;height:72px}.profile-verification{align-items:flex-start;flex-direction:column}}
+@media(max-width:680px){.dashboard-hero{align-items:flex-start;flex-direction:column}/* The two choices in the welcome card sit side by side as a pair, not stacked like a form. Equal widths, one line each, still 44 high to tap. */.hero-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-8);width:100%;justify-content:stretch}.hero-actions .secondary{white-space:nowrap;max-width:none}.dashboard-note{align-items:flex-start;flex-direction:column}.dashboard-note strong{white-space:normal}.profile-grid{grid-template-columns:1fr}.profile-hero{flex-direction:row;align-items:center}.profile-photo{flex-basis:72px;width:72px;height:72px}.profile-verification{align-items:flex-start;flex-direction:column}}
 .stats-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 @media(max-width:900px){.stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .bulk-review{display:flex;align-items:center;justify-content:space-between;gap:var(--space-12);margin:16px 0;padding:var(--space-12);border:1px solid #ead4dc;border-radius:var(--radius-10);background:#fff8fa}
@@ -234,7 +234,7 @@ body{max-width:100%;overflow-x:clip}
   .main-content{max-width:100%}
   .dashboard-hero,.stats-grid,.dashboard-grid,.dashboard-note{width:100%;min-width:0}
   .dashboard-hero>div,.hero-actions,.stats-grid>*,.dashboard-grid>*{min-width:0;max-width:100%}
-  .hero-actions .secondary{max-width:100%;white-space:normal}
+  .app-shell .hero-actions .secondary{max-width:none;white-space:nowrap;min-height:44px}
   .class-info{min-width:0}
   .class-info strong,.class-info small{overflow-wrap:anywhere}
 }
@@ -1033,3 +1033,11 @@ th{background:var(--warm-tint)}
 .totp-qr{display:block;margin:6px auto 10px;border:1px solid var(--line);border-radius:var(--radius-10);padding:8px;background:#fff}
 .totp-secret{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--text-13);letter-spacing:.06em;word-break:break-all;background:rgba(127,127,140,.10);border:1px solid var(--line);border-radius:var(--radius-8);padding:10px 12px;text-align:center}
 .recovery-codes{margin:10px 0 18px;padding-left:22px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--text-13);line-height:1.9}
+
+/* The welcome card's two choices, side by side on a phone. The base rule sets
+   a 36px button; on a phone these are the two main destinations, so they get a
+   44px tap target and never wrap. Kept at the end of the sheet so it wins over
+   the general button sizing above. */
+@media(max-width:680px){
+  .app-shell .hero-actions .secondary{min-height:44px;padding:10px;white-space:nowrap}
+}

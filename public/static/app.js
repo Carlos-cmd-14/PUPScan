@@ -1444,8 +1444,8 @@ async function renderDashboard(main) {
         ${dashboardData.activity.length ? `<div class="activity-list">${dashboardData.activity.map(x =>
           `<div class="activity-row"><span>◷</span><div><strong>${esc(x.action.replaceAll("_"," "))}</strong><small>${esc(x.details)} · ${esc(new Date(x.time).toLocaleString())}</small></div></div>`).join("")}</div>` :
           `<p class="muted">No activity yet. Account and attendance events will appear here.</p>`}</section>
-        <section class="panel dashboard-note"><h2>Prototype verification</h2>
-          <p>Student profiles are marked verified when a COR is uploaded. This is an upload-based indicator only; administrator review is not implemented yet.</p>
+        <section class="panel dashboard-note"><h2>Certificate review</h2>
+          <p>A student's certificate of registration is uploaded as a PDF, read by the app, and then reviewed by an Administrator. Until that review the account reads as awaiting review. Approving marks the student verified; flagging records a reason the student sees.</p>
           <button class="secondary" data-go="Students">Open student list</button></section>
       </div>`;
   } else if (currentUser.role === "Instructor") {
@@ -1494,9 +1494,13 @@ async function renderDashboard(main) {
       </div>
       <div class="inline-alert" role="note">
         <span class="inline-alert-icon" aria-hidden="true">${iconSvg("students", 17)}</span>
-        <p class="inline-alert-copy"><strong>${verified ? "Prototype verification status" : "Complete your profile"}</strong> ${verified
-          ? "Your profile is marked verified because a COR is on file. This is not an administrator review."
-          : "Upload your certificate of registration in Edit Profile to receive the prototype's upload-based verified indicator."}</p>
+        <p class="inline-alert-copy"><strong>${verified ? "Certificate status" : "Complete your profile"}</strong> ${verified
+          ? (dashboardData.cor_status === "approved"
+              ? "An administrator has reviewed your certificate and verified your account."
+              : dashboardData.cor_status === "flagged"
+                ? esc(dashboardData.cor_decision_note || "An administrator needs you to check your certificate in Edit Profile.")
+                : "Your certificate is uploaded and waiting for an administrator to review it.")
+          : "Upload your certificate of registration in Edit Profile. The app reads your details out of it, and an administrator reviews it."}</p>
         <button class="secondary inline-alert-action" data-go="Edit Profile">Open profile</button>
       </div>`;
   }
@@ -1695,7 +1699,7 @@ async function renderProfile(main) {
           note.textContent = "Certificate uploaded. We could not read the details from this file, so please check your profile by hand.";
         }
       }
-      toast("Certificate uploaded; prototype status is verified", "success");
+      toast("Certificate uploaded. An administrator will review it.", "success");
       await renderProfile(main);
     } catch (error) {
       toast(error.message);
