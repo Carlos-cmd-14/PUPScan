@@ -12,6 +12,14 @@ class User(UserMixin, db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
     role = db.Column(db.String(20), nullable=False)
+    # A student's name is kept as its parts, because the parts are what the
+    # forms ask for and what a certificate prints. The single string below is
+    # written from those parts (see set_name_parts) so registers, exports and
+    # search keep reading one place. An Administrator account has no name of its
+    # own and reads as its username.
+    first_name = db.Column(db.String(80))
+    middle_name = db.Column(db.String(80))
+    last_name = db.Column(db.String(80))
     name = db.Column(db.String(120), nullable=False)
     email = db.Column(db.String(120), unique=True)
     active = db.Column(db.Boolean, default=True, nullable=False)
@@ -404,3 +412,56 @@ def apply_name_split(user):
     user.given_name = given
     user.name_split_uncertain = uncertain
     return user
+
+
+def _clean_name_part(value):
+    return " ".join(str(value or "").split())
+
+
+def compose_name(first_name="", middle_name="", last_name=""):
+    """First, middle, last in that order, with an absent middle name skipped
+    rather than left as a gap."""
+    return " ".join(
+        part for part in (
+            _clean_name_part(first_name),
+            _clean_name_part(middle_name),
+            _clean_name_part(last_name),
+        ) if part
+    )
+
+
+def has_name_parts(user):
+    return bool(_clean_name_part(user.first_name) or _clean_name_part(user.last_name))
+
+
+def set_name_parts(user, first_name="", middle_name="", last_name=""):
+    """Write a person's name as its three parts.
+
+    The single name string, surname and given name are written from the parts in
+    the same step, because the register sort, the reports and the search read
+    them. Nothing else writes them for a student, so they cannot drift.
+    """
+    user.first_name = _clean_name_part(first_name) or None
+    user.middle_name = _clean_name_part(middle_name) or None
+    user.last_name = _clean_name_part(last_name) or None
+    composed = compose_name(user.first_name, user.middle_name, user.last_name)
+    if composed:
+        user.name = composed
+    user.surname = user.last_name
+    user.given_name = compose_name(user.first_name, user.middle_name) or None
+    user.name_split_uncertain = False
+    return user
+
+
+def display_name(user):
+    """The one place a person's name is put together for display.
+
+    An Administrator account keeps no name fields, so it reads as its username.
+    A student reads as their parts. Anyone still holding only the single name
+    string, such as an Instructor or a row not yet split, reads as that.
+    """
+    if getattr(user, "role", None) == "Administrator":
+        return user.username or ""
+    if has_name_parts(user):
+        return compose_name(user.first_name, user.middle_name, user.last_name)
+    return _clean_name_part(user.name) or user.username or ""
