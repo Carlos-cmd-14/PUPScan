@@ -160,6 +160,16 @@ label:has(> input[required]:not([type="checkbox"]))::before,label:has(> select[r
 .hero-badge{margin-top:14px}
 .dashboard-note{display:flex;flex-direction:column;align-items:flex-start;gap:var(--space-10);margin:0 0 18px;padding:16px 18px;border:1px solid #ead4dc;border-radius:var(--radius-12);background:#fff8fa;color:var(--ink)}
 .dashboard-note h2{margin:0}
+/* A certificate the app would not take: the reasons sit together, one line per
+   failed check, so nothing is buried in a toast that disappears. */
+.cor-refusal{margin:14px 0 0;padding:14px 16px;border:1px solid #f0cdd2;border-radius:var(--radius-12);background:#fff6f7}
+.cor-refusal-title{margin:0 0 6px;color:var(--burgundy-dark);font-weight:800}
+.cor-refusal ul{display:grid;gap:8px;margin:10px 0;padding-left:18px}
+.cor-refusal li strong{display:block}
+.cor-refusal li span{color:var(--muted);font-size:var(--font-xs)}
+[data-theme="dark"] .cor-refusal{background:#2a1319;border-color:#5d2a34}
+[data-theme="dark"] .cor-refusal-title{color:#FF9DA9}
+#corOverrideForm textarea{width:100%;resize:vertical}
 .dashboard-note p{margin:0;max-width:56ch;color:#57515a;line-height:1.6}
 .dashboard-note strong{color:var(--burgundy-dark);white-space:nowrap}
 .dashboard-note span{flex:1;color:#57515a}
