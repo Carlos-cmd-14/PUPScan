@@ -6,7 +6,7 @@ Flask-Limiter==3.12
 Werkzeug==3.1.9
 qrcode==8.0
 pyotp>=2.9,<3
-Pillow>=13.0.0
+Pillow>=12,<14
 psycopg2-binary>=2.9.10,<3
 psycopg[binary]>=3.2.3,<4
 gunicorn>=23.0.0,<24; platform_system != "Windows"
