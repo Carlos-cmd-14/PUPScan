@@ -1445,6 +1445,8 @@ def create_app():
             percentage=round((present + late) / total * 100, 1) if total else 0,
             present=present, late=late, absent=absent,
             cor_uploaded=cor_uploaded,
+            cor_status=(profile.cor_status or "awaiting") if cor_uploaded else None,
+            cor_decision_note=(profile.cor_decision_note if cor_uploaded else None),
             classes=[{"id": e.class_.id, "code": e.class_.code, "name": e.class_.name,
                       "section": e.class_.section, "year_level": class_year_level(e.class_),
                       "schedule": e.class_.schedule or "Schedule not set",
