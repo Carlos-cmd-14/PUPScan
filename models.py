@@ -39,6 +39,9 @@ class User(UserMixin, db.Model):
         back_populates="user",
         uselist=False,
         cascade="all, delete-orphan",
+        # The profile also carries the id of the Administrator who reviewed the
+        # certificate, so the join has to say which key belongs to the profile.
+        foreign_keys="UserProfile.user_id",
     )
 
     def set_password(self, password):
@@ -85,7 +88,13 @@ class UserProfile(db.Model):
     cor_contact = db.Column(db.String(40))
     cor_subjects = db.Column(db.Text)
     cor_details_confirmed_at = db.Column(db.DateTime)
-    user = db.relationship("User", back_populates="profile")
+    # The decision a person made about the document, which is what "verified"
+    # means. A file on its own is only "awaiting".
+    cor_status = db.Column(db.String(20))
+    cor_decided_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    cor_decided_at = db.Column(db.DateTime)
+    cor_decision_note = db.Column(db.String(255))
+    user = db.relationship("User", back_populates="profile", foreign_keys=[user_id])
 
 
 class Class(db.Model):
