@@ -102,6 +102,25 @@ class UserProfile(db.Model):
     cor_decided_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
     cor_decided_at = db.Column(db.DateTime)
     cor_decision_note = db.Column(db.String(255))
+    # The term the stored certificate is for, so a reviewer can see at a glance
+    # whether it is the current one.
+    cor_academic_year = db.Column(db.String(8))
+    cor_term = db.Column(db.String(30))
+    # The academic year the stored year level was true for. Without it, a
+    # student who moves up a year would look wrong on every later certificate.
+    cor_year_level_ay = db.Column(db.String(8))
+    # The last upload that was refused, and why, in the student's own words. The
+    # file itself is never kept when it is refused.
+    # Set when a certificate was let through without the term being checked,
+    # because no academic term covered today. Visible, never silent.
+    cor_term_unchecked_at = db.Column(db.DateTime)
+    cor_refusal = db.Column(db.String(255))
+    cor_refused_at = db.Column(db.DateTime)
+    # An Administrator can allow one certificate outside the current term for a
+    # genuine edge case. Who allowed it, when and why are all kept.
+    cor_override_by = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))
+    cor_override_at = db.Column(db.DateTime)
+    cor_override_reason = db.Column(db.String(255))
     user = db.relationship("User", back_populates="profile", foreign_keys=[user_id])
 
 
@@ -343,6 +362,28 @@ class AuditLogScope(db.Model):
 
 
 
+
+
+class AcademicTerm(db.Model):
+    """One teaching term of the university's calendar.
+
+    The dates are rows, not code, so a calendar that shifts is a correction to
+    the data rather than a deploy. accept_from and accept_until are wider than
+    the teaching weeks on purpose: a certificate is issued and accepted during
+    enrolment, and stays the current one until that term's grades are in, which
+    is how a first-semester certificate can still be the right one in January.
+    """
+    id = db.Column(db.Integer, primary_key=True)
+    academic_year = db.Column(db.String(8), nullable=False)   # "2627"
+    label = db.Column(db.String(30), nullable=False)          # "First Semester"
+    teaching_start = db.Column(db.Date)
+    teaching_end = db.Column(db.Date)
+    accept_from = db.Column(db.Date, nullable=False)
+    accept_until = db.Column(db.Date, nullable=False)
+
+    __table_args__ = (
+        db.UniqueConstraint("academic_year", "label", name="uq_academic_term"),
+    )
 
 
 # Provisional list of surname particles, written from how Filipino and Spanish
