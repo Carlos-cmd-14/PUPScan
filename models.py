@@ -304,16 +304,24 @@ class PulseVerification(db.Model):
 
 
 class Feedback(db.Model):
+    """One response, carrying nothing that points at the student who wrote it.
+
+    The row holds the class, the session, the rating, the comment and when it
+    arrived. It does not hold the student's id, their username, or any value that
+    resolves to them. One response per student per session is enforced on
+    submission_key: a one-way value derived from the student and the session with
+    the server's own secret, compared on insert. Without that secret the key
+    cannot be turned back into a person, and the key is never shown to anyone.
+    """
     id = db.Column(db.Integer, primary_key=True)
-    student_id = db.Column(
-        db.Integer,
-        db.ForeignKey("user.id", ondelete="CASCADE"),
-        nullable=False,
-    )
     class_id = db.Column(db.Integer, db.ForeignKey("class.id", ondelete="CASCADE"), nullable=False)
+    session_id = db.Column(
+        db.Integer, db.ForeignKey("attendance_session.id", ondelete="SET NULL")
+    )
     rating = db.Column(db.Integer, nullable=False)
     comment = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    submission_key = db.Column(db.String(64), unique=True)
 
 
 class Notification(db.Model):
