@@ -31,12 +31,14 @@ class FeedbackReadTests(unittest.TestCase):
             self.owner_class = self.add_class(owner.id, "Owned")
             self.empty_class = self.add_class(owner.id, "Empty")
             self.other_class = self.add_class(other.id, "Other")
+            # A response carries no student: only the class, the rating, the
+            # comment and the one-way key that enforces one per student.
             db.session.add_all([
-                Feedback(student_id=student.id, class_id=self.owner_class,
-                         rating=5, comment="Clear lectures"),
-                Feedback(student_id=student_two.id, class_id=self.owner_class, rating=4),
-                Feedback(student_id=student.id, class_id=self.other_class,
-                         rating=2, comment="Not for me"),
+                Feedback(class_id=self.owner_class, rating=5,
+                         comment="Clear lectures", submission_key="key-one"),
+                Feedback(class_id=self.owner_class, rating=4, submission_key="key-two"),
+                Feedback(class_id=self.other_class, rating=2,
+                         comment="Not for me", submission_key="key-three"),
             ])
             db.session.commit()
         self.client = app.test_client()
@@ -78,10 +80,11 @@ class FeedbackReadTests(unittest.TestCase):
         self.assertEqual(data["totals"]["classes"], 2)
         self.assertEqual(data["totals"]["classes_with_feedback"], 1)
         self.assertEqual(data["total"], 2)
-        self.assertEqual(
-            sorted(row["student"] for row in data["items"]),
-            ["Student", "Student2"],
-        )
+        # A response has no author, and the payload carries no field that could
+        # stand in for one.
+        for row in data["items"]:
+            self.assertNotIn("student", row)
+            self.assertNotIn("student_no", row)
         comments = [row["comment"] for row in data["items"]]
         self.assertIn("Clear lectures", comments)
         self.assertIn("", comments)
@@ -106,27 +109,29 @@ class FeedbackReadTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 401)
 
-    def test_admin_reads_every_class_and_can_filter_to_one(self):
+    def test_administrator_cannot_read_feedback(self):
+        # Feedback is the instructor's. The refusal is the endpoint's, not a
+        # hidden link, so an Administrator gets nothing here.
         client = self.login("admin")
-        everything = client.get("/api/feedback")
+        response = client.get("/api/feedback")
 
-        self.assertEqual(everything.status_code, 200)
-        data = everything.get_json()
-        self.assertEqual(data["scope"], "Administrator")
-        self.assertEqual(len(data["classes"]), 3)
-        self.assertEqual(data["totals"]["responses"], 3)
-        # Weighted by responses: 11 ratings over 3 submissions, not the mean of
-        # the per-class averages (which would read 3.25).
-        self.assertEqual(data["totals"]["average"], 3.67)
+        self.assertEqual(response.status_code, 403)
 
-        filtered = client.get(f"/api/feedback?class_id={self.other_class}")
+    def test_instructor_can_filter_to_one_of_their_classes(self):
+        client = self.login("owner")
+        filtered = client.get(f"/api/feedback?class_id={self.owner_class}")
         self.assertEqual(filtered.status_code, 200)
         single = filtered.get_json()
-        self.assertEqual(single["selected_class_id"], self.other_class)
-        self.assertEqual(single["totals"]["responses"], 1)
-        self.assertEqual(single["totals"]["average"], 2.0)
-        self.assertEqual(single["total"], 1)
-        self.assertEqual(single["items"][0]["comment"], "Not for me")
+        self.assertEqual(single["selected_class_id"], self.owner_class)
+        self.assertEqual(single["totals"]["responses"], 2)
+        self.assertEqual(single["totals"]["average"], 4.5)
+        self.assertEqual(single["total"], 2)
+        # Both responses are for the owned class; the other class's comment is
+        # not in this view.
+        self.assertEqual(
+            sorted(row["comment"] for row in single["items"]),
+            ["", "Clear lectures"],
+        )
 
     def test_class_with_no_responses_reports_zero_and_no_average(self):
         client = self.login("owner")
@@ -159,8 +164,8 @@ class FeedbackReadTests(unittest.TestCase):
             "classes_with_feedback": 0,
         })
 
-    def test_admin_asking_for_a_class_that_does_not_exist_is_a_404(self):
-        client = self.login("admin")
+    def test_a_class_that_does_not_exist_is_a_404(self):
+        client = self.login("owner")
         response = client.get("/api/feedback?class_id=99999")
 
         self.assertEqual(response.status_code, 404)
@@ -175,8 +180,8 @@ class FeedbackReadTests(unittest.TestCase):
         with app.app_context():
             for index in range(53):
                 db.session.add(Feedback(
-                    student_id=self.student_id, class_id=self.owner_class,
-                    rating=(index % 5) + 1, comment=f"Response {index}",
+                    class_id=self.owner_class, rating=(index % 5) + 1,
+                    comment=f"Response {index}", submission_key=f"paged-{index}",
                 ))
             db.session.commit()
 
