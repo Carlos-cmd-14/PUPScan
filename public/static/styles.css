@@ -943,8 +943,10 @@ th{background:var(--warm-tint)}
      outline - so an action never reads as another field of data. */
   .table-wrap td.cell-action{position:static;margin-top:var(--space-10);padding:var(--space-10) 0 0;border-top:1px solid var(--line)}
   .table-wrap td.cell-action::before{display:none}
-  .table-wrap td.cell-action .row-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--space-8);justify-content:stretch}
-  .table-wrap td.cell-action button{width:100%;min-height:40px;padding:8px 12px;border:1px solid rgba(127,127,140,.42);border-radius:var(--radius-8);background:transparent;color:var(--ink);font-size:var(--text-12);font-weight:700}
+  /* Two to a row, never squeezed: five actions side by side on a phone broke
+     "Deactivate" across two lines. */
+  .table-wrap td.cell-action .row-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-8)}
+  .table-wrap td.cell-action button{width:100%;min-height:40px;padding:8px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:1px solid rgba(127,127,140,.42);border-radius:var(--radius-8);background:transparent;color:var(--ink);font-size:var(--text-12);font-weight:700}
   .table-wrap td.cell-action button.quiet-action{border-color:rgba(168,34,64,.45);color:#a82240}
   .table-wrap td.cell-action button.remove-class-action{border-color:rgba(168,34,64,.45);color:#a82240}
   .table-wrap td.cell-action button.quiet-action:hover,.table-wrap td.cell-action button.quiet-action:focus-visible{background:#a82240;border-color:#a82240;color:#fff}
@@ -1026,3 +1028,8 @@ th{background:var(--warm-tint)}
 .avatar-control[aria-expanded="true"] .avatar-chevron{transform:rotate(180deg);color:var(--burgundy)}
 .user-menu .avatar-control .user-identity{text-align:left}
 @media(max-width:680px){.user-menu .avatar-control{gap:0;padding:0;border-color:transparent}.user-menu .avatar-control:hover{background:transparent}.user-menu .avatar-control .user-identity{display:none}}
+
+/* Two-factor sign-in: the setup QR, the typed key, and the one-time codes. */
+.totp-qr{display:block;margin:6px auto 10px;border:1px solid var(--line);border-radius:var(--radius-10);padding:8px;background:#fff}
+.totp-secret{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--text-13);letter-spacing:.06em;word-break:break-all;background:rgba(127,127,140,.10);border:1px solid var(--line);border-radius:var(--radius-8);padding:10px 12px;text-align:center}
+.recovery-codes{margin:10px 0 18px;padding-left:22px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:var(--text-13);line-height:1.9}
