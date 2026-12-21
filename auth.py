@@ -8,7 +8,8 @@ from flask_login import login_user, logout_user, login_required, current_user
 import qrcode
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
-from models import apply_name_split, db, User, AuditLog, LegalConsent, RecoveryCode
+from models import (apply_name_split, compose_name, display_name, set_name_parts,
+                    split_full_name, db, User, AuditLog, LegalConsent, RecoveryCode)
 import totp
 
 auth_bp = Blueprint("auth", __name__)
@@ -59,7 +60,8 @@ def _two_factor_key():
 
 
 def _user_payload(user):
-    return {"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id}
+    return {"id": user.id, "name": display_name(user), "role": user.role,
+            "student_id": user.student_id}
 
 
 def complete_login(user, action, details):
@@ -128,7 +130,7 @@ def login():
         return jsonify(
             two_factor=purpose,
             ticket=issue_two_factor_ticket(user.id, purpose),
-            name=user.name,
+            name=display_name(user),
         )
     return complete_login(user, "login", "Successful login")
 
@@ -146,7 +148,7 @@ def login_totp_setup():
     user.totp_confirmed_at = None
     user.totp_last_step = None
     db.session.commit()
-    uri = totp.provisioning_uri(secret, user.username or user.name)
+    uri = totp.provisioning_uri(secret, user.username or display_name(user))
     return jsonify(secret=secret, uri=uri, qr=_qr_data_uri(uri))
 
 
@@ -238,7 +240,20 @@ def signup():
     data = request.get_json(silent=True) or {}
     if data.get("agree_to_policy") is not True:
         return jsonify(error="You must agree to the Data Policy and Terms and Conditions"), 400
-    name = str(data.get("name", "")).strip()
+    # A student's name is entered as its parts; only the middle name is
+    # optional. A client that still sends one string is split rather than
+    # refused.
+    if any(key in data for key in ("first_name", "middle_name", "last_name")):
+        first_name = " ".join(str(data.get("first_name", "")).split())
+        middle_name = " ".join(str(data.get("middle_name", "")).split())
+        last_name = " ".join(str(data.get("last_name", "")).split())
+    else:
+        surname, given, _ = split_full_name(str(data.get("name", "")).strip())
+        words = given.split(" ")
+        first_name = words[0] if words else ""
+        middle_name = " ".join(words[1:]) if len(words) > 1 else ""
+        last_name = surname
+    name = compose_name(first_name, middle_name, last_name)
     username = str(data.get("username", "")).strip()
     email = str(data.get("email", "")).strip().lower()
     password = str(data.get("password", ""))
@@ -248,8 +263,12 @@ def signup():
     role = "Student"
     student_id = str(data.get("student_id", "")).strip() or None
 
-    if not name or len(name) > 120:
-        return jsonify(error="Name is required and must be 120 characters or fewer"), 400
+    if not first_name or not last_name:
+        return jsonify(error="Enter your first and last name"), 400
+    if any(len(part) > 80 for part in (first_name, middle_name, last_name)):
+        return jsonify(error="Each part of your name must be 80 characters or fewer"), 400
+    if len(name) > 120:
+        return jsonify(error="That name is too long"), 400
     if len(username) < 3 or len(username) > 80:
         return jsonify(error="Username must be between 3 and 80 characters"), 400
     if len(password) < 8 or len(password) > 128:
@@ -276,7 +295,7 @@ def signup():
         student_id=student_id if role == "Student" else None,
     )
     user.set_password(password)
-    apply_name_split(user)
+    set_name_parts(user, first_name, middle_name, last_name)
     db.session.add(user)
     db.session.flush()
     db.session.add(LegalConsent(
@@ -288,7 +307,7 @@ def signup():
     login_user(user, remember=False)
     return jsonify(user={
         "id": user.id,
-        "name": user.name,
+        "name": display_name(user),
         "role": user.role,
         "student_id": user.student_id,
     }, policy_accepted=True), 201
@@ -309,7 +328,7 @@ def session_info():
     if not current_user.is_authenticated:
         return jsonify(authenticated=False), 200
     return jsonify(authenticated=True, user={
-        "id": current_user.id, "name": current_user.name, "role": current_user.role,
+        "id": current_user.id, "name": display_name(current_user), "role": current_user.role,
         "student_id": current_user.student_id,
     }, policy_accepted=has_legal_consent(current_user))
 
