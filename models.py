@@ -74,6 +74,10 @@ class Class(db.Model):
     name = db.Column(db.String(120), nullable=False)
     section = db.Column(db.String(40), nullable=False)
     year_level = db.Column(db.String(20))
+    # The banner colour this class was given, as one of the presets in
+    # app.BANNER_COLORS. Null means the default burgundy gradient, which is
+    # what every class created before this column existed keeps.
+    banner_color = db.Column(db.String(20))
     room = db.Column(db.String(60))
     schedule = db.Column(db.String(120))
     instructor_id = db.Column(db.Integer, db.ForeignKey("user.id", ondelete="SET NULL"))

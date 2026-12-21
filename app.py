@@ -27,6 +27,20 @@ from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
 from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
+# Banner colours a class can carry. A fixed set, not a free colour picker: each
+# one is paired with a text tone on the client, so a class banner can never come
+# out unreadable. The order is the order of the swatch row.
+BANNER_COLORS = (
+    "#8B1538", "#70102D", "#B03A54", "#D2697E",
+    "#1F4E79", "#2C6FA8", "#0F6B5C", "#2E7D4F",
+    "#7A4B12", "#9A6800", "#4A3C8C", "#5B4B57",
+)
+
+
+def class_banner_color(value):
+    """A banner colour from the preset list, or None for the default gradient."""
+    colour = str(value or "").strip().upper()
+    return colour if colour in BANNER_COLORS else None
 MAX_PROFILE_UPLOAD_SIZE = 5 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
 MAX_BATCH_REVIEW_RECORDS = 100
@@ -241,6 +255,19 @@ def ensure_class_archive_column():
             f"ALTER TABLE {table_name} ADD COLUMN archived BOOLEAN NOT NULL DEFAULT false"
         ))
         connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN archived_at TIMESTAMP"))
+
+
+def ensure_class_banner_color_column():
+    if not inspect(db.engine).has_table("class"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("class")}
+    if "banner_color" in columns:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("class")
+    with db.engine.begin() as connection:
+        connection.execute(text(
+            f"ALTER TABLE {table_name} ADD COLUMN banner_color VARCHAR(20)"
+        ))
 
 
 def ensure_session_pulse_column():
@@ -1546,6 +1573,9 @@ def create_app():
                 return jsonify(error="Course code, subject name, and section are required"), 400
             if year_level not in YEAR_LEVELS:
                 return jsonify(error="Select a valid year level"), 400
+            raw_banner = str(d.get("banner_color") or "").strip()
+            if raw_banner and class_banner_color(raw_banner) is None:
+                return jsonify(error="Select one of the banner colours"), 400
             if current_user.role == "Instructor":
                 instructor_id = current_user.id
             else:
@@ -1557,6 +1587,7 @@ def create_app():
             if not instructor or instructor.role != "Instructor" or not instructor.active:
                 return jsonify(error="Select an active instructor account"), 400
             c = Class(code=code, name=name, section=section, year_level=year_level,
+                      banner_color=class_banner_color(raw_banner),
                       room=str(d.get("room", "")).strip(), schedule=str(d.get("schedule", "")).strip(),
                       instructor_id=instructor_id)
             db.session.add(c)
@@ -1581,6 +1612,7 @@ def create_app():
         return jsonify([{"id": c.id, "code": c.code, "name": c.name, "section": c.section,
                          "archived": bool(c.archived),
                          "year_level": class_year_level(c),
+                         "banner_color": c.banner_color,
                          "room": c.room, "schedule": c.schedule,
                          "instructor_id": c.instructor_id,
                          "instructor": c.instructor.name if c.instructor else None,
@@ -1632,6 +1664,7 @@ def create_app():
         return jsonify([{
             "id": c.id, "code": c.code, "name": c.name, "section": c.section,
             "year_level": class_year_level(c),
+            "banner_color": c.banner_color,
             "room": c.room, "schedule": c.schedule,
             "instructor": c.instructor.name if c.instructor else "Unassigned",
             "enrolled": bool(enrollments.get(c.id) and enrollments[c.id].active),
@@ -1680,6 +1713,11 @@ def create_app():
         if current_user.role == "Instructor" and c.instructor_id != current_user.id:
             return jsonify(error="You can only edit classes assigned to you"), 403
         d = request.get_json(silent=True) or {}
+        if "banner_color" in d:
+            raw_banner = str(d["banner_color"] or "").strip()
+            if raw_banner and class_banner_color(raw_banner) is None:
+                return jsonify(error="Select one of the banner colours"), 400
+            c.banner_color = class_banner_color(raw_banner)
         if "year_level" in d:
             year_level = str(d["year_level"] or "").strip()
             if year_level not in YEAR_LEVELS:
@@ -2815,6 +2853,7 @@ def create_app():
         ensure_enrollment_status_column()
         ensure_session_pulse_column()
         ensure_class_archive_column()
+        ensure_class_banner_color_column()
         ensure_user_name_columns()
         backfill_user_names()
         drop_dead_tables()
