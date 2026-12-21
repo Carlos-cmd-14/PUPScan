@@ -22,6 +22,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from models import (
     db, User, Class, Enrollment, AttendanceSession, AttendanceRecord,
     split_full_name, apply_name_split,
+    compose_name, display_name, has_name_parts, set_name_parts,
     AttendanceLocationCheck, AttendanceCorrection, Feedback,
     Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
 )
@@ -79,7 +80,9 @@ def class_year_level(class_):
 
 
 def name_sort_key(user):
-    """Sort by the confirmed surname, falling back to the full name string."""
+    """Sort by the surname, falling back to the full name string."""
+    if user.last_name:
+        return user.last_name.casefold()
     if user.name_split_uncertain or not user.surname:
         return (" ".join(str(user.name or "").split())).casefold()
     return user.surname.casefold()
@@ -97,11 +100,43 @@ def ensure_user_name_columns():
         statements.append("ADD COLUMN given_name VARCHAR(80)")
     if "name_split_uncertain" not in columns:
         statements.append("ADD COLUMN name_split_uncertain BOOLEAN NOT NULL DEFAULT false")
+    # A student's name is held as its parts from here on. A single column of
+    # text could not be corrected one part at a time, and the certificate
+    # prints the parts separately.
+    for column in ("first_name", "middle_name", "last_name"):
+        if column not in columns:
+            statements.append(f"ADD COLUMN {column} VARCHAR(80)")
     if not statements:
         return
     with db.engine.begin() as connection:
         for statement in statements:
             connection.execute(text(f"ALTER TABLE {table_name} {statement}"))
+
+
+def split_student_names_into_parts():
+    """Move a student's single name string into first, middle and last.
+
+    Runs once per row: a student that already holds parts is left exactly as it
+    is, so a correction made in the app is never overwritten. An Administrator
+    keeps no name fields, and an Instructor keeps the single name, so neither
+    is touched.
+    """
+    rows = User.query.filter(
+        User.role == "Student",
+        User.first_name.is_(None),
+        User.last_name.is_(None),
+        User.name.isnot(None),
+    ).all()
+    for user in rows:
+        surname, given, _ = split_full_name(user.name)
+        if not surname and not given:
+            continue
+        words = given.split(" ")
+        first = words[0] if words else ""
+        middle = " ".join(words[1:]) if len(words) > 1 else ""
+        set_name_parts(user, first, middle, surname)
+    if rows:
+        db.session.commit()
 
 
 def backfill_user_names():
@@ -827,8 +862,8 @@ def normalize_uploaded_image(data, allowed_formats, output_format):
 def _student_sort_key(user):
     """Surname, then given name, then student number: the same order the app
     uses everywhere else."""
-    surname = (user.surname or "").strip()
-    given = (user.given_name or "").strip()
+    surname = (user.last_name or user.surname or "").strip()
+    given = (compose_name(user.first_name, user.middle_name) or user.given_name or "").strip()
     parts = (user.name or "").strip().split()
     if not surname and parts:
         surname = parts[-1]
@@ -881,8 +916,10 @@ def _per_student_totals(records, students):
         settled = counts["Present"] + counts["Late"] + counts["Absent"]
         percentage = round((counts["Present"] + counts["Late"]) * 100 / settled, 1) if settled else None
         parts = (student.name or "").strip().split()
-        surname = (student.surname or "").strip() or (parts[-1] if parts else "")
-        given = (student.given_name or "").strip() or (" ".join(parts[:-1]) if len(parts) > 1 else "")
+        surname = (student.last_name or student.surname or "").strip() or (parts[-1] if parts else "")
+        given = (compose_name(student.first_name, student.middle_name)
+                 or (student.given_name or "").strip()
+                 or (" ".join(parts[:-1]) if len(parts) > 1 else ""))
         out.append({
             "student_id": student.student_id or "",
             "surname": surname,
@@ -1140,7 +1177,10 @@ def create_app():
         )
         return jsonify(
             id=current_user.id,
-            name=current_user.name,
+            name=display_name(current_user),
+            first_name=current_user.first_name,
+            middle_name=current_user.middle_name,
+            last_name=current_user.last_name,
             surname=current_user.surname,
             given_name=current_user.given_name,
             name_split_uncertain=bool(current_user.name_split_uncertain),
@@ -1195,30 +1235,6 @@ def create_app():
         )
         db.session.commit()
         return jsonify(ok=True, username=current_user.username)
-
-    @app.put("/api/profile/name")
-    @login_required
-    def update_profile_name():
-        # A name is set once, at sign-up or from the certificate, and frozen
-        # after that. Otherwise a student can rename themselves to match any
-        # document, and matching an account against a COR means nothing.
-        if current_user.role != "Administrator":
-            return jsonify(error="Your name can only be changed by an Administrator"), 403
-        data = request.get_json(silent=True) or {}
-        surname = " ".join(str(data.get("surname", "")).split())
-        given_name = " ".join(str(data.get("given_name", "")).split())
-        if not surname or not given_name:
-            return jsonify(error="Enter both a surname and a given name"), 400
-        if len(surname) > 80 or len(given_name) > 80:
-            return jsonify(error="Surname and given name must be 80 characters or fewer"), 400
-        current_user.surname = surname
-        current_user.given_name = given_name
-        current_user.name = f"{given_name} {surname}"
-        current_user.name_split_uncertain = False
-        record_audit(current_user.id, "profile_name_updated",
-                     f"Name set to {current_user.name}", subject_user_id=current_user.id)
-        db.session.commit()
-        return jsonify(ok=True, name=current_user.name, surname=surname, given_name=given_name)
 
     @app.get("/api/users/name-split-report")
     @roles_required("Administrator")
@@ -1330,15 +1346,26 @@ def create_app():
         d = request.get_json(silent=True) or {}
         notes = []
 
-        name = str(d.get("name", "")).strip()
-        if name and name != current_user.name:
-            if len(name) > 120:
+        # The name comes back as three parts. A client that still sends one
+        # string is split rather than refused, so nothing is lost on the way.
+        if any(key in d for key in ("first_name", "middle_name", "last_name")):
+            first_name = " ".join(str(d.get("first_name", "")).split())
+            middle_name = " ".join(str(d.get("middle_name", "")).split())
+            last_name = " ".join(str(d.get("last_name", "")).split())
+        else:
+            surname, given, _ = split_full_name(str(d.get("name", "")).strip())
+            words = given.split(" ")
+            first_name = words[0] if words else ""
+            middle_name = " ".join(words[1:]) if len(words) > 1 else ""
+            last_name = surname
+        confirmed_name = compose_name(first_name, middle_name, last_name)
+        if confirmed_name and confirmed_name != display_name(current_user):
+            if len(confirmed_name) > 120:
                 return jsonify(error="That name is too long"), 400
             if profile.cor_details_confirmed_at:
                 notes.append("Your name was already set from a certificate, so it was left unchanged.")
             else:
-                current_user.name = name
-                apply_name_split(current_user)
+                set_name_parts(current_user, first_name, middle_name, last_name)
 
         student_number = str(d.get("student_number", "")).strip()
         if student_number and student_number != (current_user.student_id or ""):
@@ -1430,7 +1457,7 @@ def create_app():
                           "students": Enrollment.query.filter_by(class_id=c.id, active=True).count()}
                          for c in classes],
                 active_sessions=active,
-                recent=[{"student": r.student.name, "status": r.status,
+                recent=[{"student": display_name(r.student), "status": r.status,
                          "class": r.session.class_.name, "time": utc_isoformat(r.recorded_at)} for r in records]
             )
         enrolled = Enrollment.query.filter_by(user_id=current_user.id, active=True).all()
@@ -1450,7 +1477,7 @@ def create_app():
             classes=[{"id": e.class_.id, "code": e.class_.code, "name": e.class_.name,
                       "section": e.class_.section, "year_level": class_year_level(e.class_),
                       "schedule": e.class_.schedule or "Schedule not set",
-                      "instructor": e.class_.instructor.name if e.class_.instructor else "Unassigned"}
+                      "instructor": display_name(e.class_.instructor) if e.class_.instructor else "Unassigned"}
                      for e in enrolled],
             records=[{"class": r.session.class_.name, "status": r.status, "time": utc_isoformat(r.recorded_at)}
                      for r in sorted(records, key=lambda r: r.recorded_at, reverse=True)[:20]],
@@ -1495,7 +1522,7 @@ def create_app():
                         "key": f"review:record:{r.id}",
                         "kind": "review",
                         "title": "Check-in needs review",
-                        "detail": f"{r.student.name} · {class_label}",
+                        "detail": f"{display_name(r.student)} · {class_label}",
                         "time": utc_isoformat(r.recorded_at),
                         "session_id": s.id,
                         "record_id": r.id,
@@ -1576,7 +1603,7 @@ def create_app():
         return jsonify(
             items=[{
                 "id": event.id,
-                "actor": event.actor.name if event.actor else "System",
+                "actor": display_name(event.actor) if event.actor else "System",
                 "actor_role": event.actor.role if event.actor else "System",
                 "action": event.action,
                 "details": event.details or "",
@@ -1599,12 +1626,12 @@ def create_app():
         return jsonify(
             classes=[{
                 "id": c.id, "code": c.code, "name": c.name, "section": c.section,
-                "instructor": c.instructor.name if c.instructor else "Unassigned",
+                "instructor": display_name(c.instructor) if c.instructor else "Unassigned",
                 "students": Enrollment.query.filter_by(class_id=c.id, active=True).count()
             } for c in classes],
             sessions=[serialize_session(s) for s in sessions],
             attendance=[{
-                "student": r.student.name, "student_id": r.student.student_id,
+                "student": display_name(r.student), "student_id": r.student.student_id,
                 "class": r.session.class_.name, "section": r.session.class_.section,
                 "session": r.session.title, "status": r.status,
                 "recorded_at": utc_isoformat(r.recorded_at)
@@ -1625,7 +1652,8 @@ def create_app():
             query = User.query.filter(User.role.in_(["Student", "Instructor"]))
         users = query.order_by(User.name).all()
         if search:
-            users = [u for u in users if search in u.name.lower() or search in (u.username or "").lower()
+            users = [u for u in users
+                     if search in display_name(u).lower() or search in (u.username or "").lower()
                      or search in (u.student_id or "").lower()]
         user_ids = [u.id for u in users]
         classes_by_user = {}
@@ -1645,8 +1673,10 @@ def create_app():
                 UserProfile.user_id.in_(user_ids)
             ).all()
         } if user_ids else {}
-        return jsonify([{"id": u.id, "name": u.name, "username": u.username, "email": u.email,
+        return jsonify([{"id": u.id, "name": display_name(u), "username": u.username, "email": u.email,
                          "role": u.role, "student_id": u.student_id, "active": u.active,
+                         "first_name": u.first_name, "middle_name": u.middle_name,
+                         "last_name": u.last_name,
                          "surname": u.surname, "given_name": u.given_name,
                          "classes": classes_by_user.get(u.id, []),
                          "cor_uploaded": bool(
@@ -1749,12 +1779,26 @@ def create_app():
         username = str(d.get("username", "")).strip()
         email = str(d.get("email", "")).strip().lower()
         password = str(d.get("password", ""))
-        name = str(d.get("name", "")).strip()
+        name = " ".join(str(d.get("name", "")).split())
+        first_name = " ".join(str(d.get("first_name", "")).split())
+        middle_name = " ".join(str(d.get("middle_name", "")).split())
+        last_name = " ".join(str(d.get("last_name", "")).split())
         student_id = str(d.get("student_id", "")).strip() or None
         if role != "Student":
             student_id = None
-        if not name or len(name) > 120:
-            return jsonify(error="Name is required and must be 120 characters or fewer"), 400
+        # A student's name is entered as its parts, and only the middle name is
+        # optional. An Administrator account has no name fields at all: the
+        # username identifies it. An Instructor keeps the single name field.
+        if role == "Student":
+            if not first_name or not last_name:
+                return jsonify(error="Enter the student's first and last name"), 400
+            if any(len(part) > 80 for part in (first_name, middle_name, last_name)):
+                return jsonify(error="Each part of the name must be 80 characters or fewer"), 400
+            if len(compose_name(first_name, middle_name, last_name)) > 120:
+                return jsonify(error="That name is too long"), 400
+        elif role == "Instructor":
+            if not name or len(name) > 120:
+                return jsonify(error="Name is required and must be 120 characters or fewer"), 400
         if len(username) < 3 or len(password) < 8:
             return jsonify(error="Username is required and password must be at least 8 characters"), 400
         if not is_valid_email(email):
@@ -1768,13 +1812,17 @@ def create_app():
             duplicate_conditions.append(User.student_id == student_id)
         if User.query.filter(or_(*duplicate_conditions)).first():
             return jsonify(error="Username, email, or Student ID already exists"), 409
-        u = User(username=username, role=role, name=name, email=email,
-                 student_id=student_id if role == "Student" else None)
+        u = User(username=username, role=role,
+                 name=username if role == "Administrator" else name,
+                 email=email, student_id=student_id if role == "Student" else None)
         u.set_password(password)
-        apply_name_split(u)
+        if role == "Student":
+            set_name_parts(u, first_name, middle_name, last_name)
+        elif role == "Instructor":
+            apply_name_split(u)
         db.session.add(u)
         db.session.flush()
-        record_audit(current_user.id, "user_created", f"{role}: {u.name}",
+        record_audit(current_user.id, "user_created", f"{role}: {display_name(u)}",
                      subject_user_id=u.id)
         db.session.commit()
         return jsonify(id=u.id), 201
@@ -1794,12 +1842,29 @@ def create_app():
             if duplicate:
                 return jsonify(error="That email is already in use"), 409
             u.email = email
-        for field in ("name", "student_id"):
-            if field in d:
-                setattr(u, field, str(d[field]).strip() or None)
-        if "name" in d:
+        if u.role == "Student" and any(
+            part in d for part in ("first_name", "middle_name", "last_name")
+        ):
+            first_name = " ".join(str(d.get("first_name", u.first_name or "")).split())
+            middle_name = " ".join(str(d.get("middle_name", u.middle_name or "")).split())
+            last_name = " ".join(str(d.get("last_name", u.last_name or "")).split())
+            if not first_name or not last_name:
+                return jsonify(error="Enter the student's first and last name"), 400
+            if any(len(part) > 80 for part in (first_name, middle_name, last_name)):
+                return jsonify(error="Each part of the name must be 80 characters or fewer"), 400
+            if len(compose_name(first_name, middle_name, last_name)) > 120:
+                return jsonify(error="That name is too long"), 400
+            # The register's surname sort and the single name string are written
+            # from the parts here, in one place.
+            set_name_parts(u, first_name, middle_name, last_name)
+        elif "name" in d:
+            if u.role == "Administrator":
+                return jsonify(error="Administrator accounts are identified by username, not by a name"), 400
+            u.name = " ".join(str(d["name"]).split()) or None
             # Keep the register's surname sort in step with a corrected name.
             apply_name_split(u)
+        if "student_id" in d:
+            u.student_id = str(d["student_id"]).strip() or None
         if "active" in d:
             u.active = bool(d["active"])
         if d.get("password"):
@@ -1891,7 +1956,7 @@ def create_app():
                          "banner_color": c.banner_color,
                          "room": c.room, "schedule": c.schedule,
                          "instructor_id": c.instructor_id,
-                         "instructor": c.instructor.name if c.instructor else None,
+                         "instructor": display_name(c.instructor) if c.instructor else None,
                          "students": Enrollment.query.filter_by(class_id=c.id, active=True).count(),
                          "pending_requests": Enrollment.query.filter_by(
                              class_id=c.id, status="pending"
@@ -1942,7 +2007,7 @@ def create_app():
             "year_level": class_year_level(c),
             "banner_color": c.banner_color,
             "room": c.room, "schedule": c.schedule,
-            "instructor": c.instructor.name if c.instructor else "Unassigned",
+            "instructor": display_name(c.instructor) if c.instructor else "Unassigned",
             "enrolled": bool(enrollments.get(c.id) and enrollments[c.id].active),
             "enrollment_status": (
                 enrollments[c.id].status
@@ -2170,7 +2235,7 @@ def create_app():
             "expires_at": utc_isoformat(challenge.expires_at) if challenge else None,
         }
         records = [{
-            "id": r.id, "student": r.student.name, "user_id": r.student_id,
+            "id": r.id, "student": display_name(r.student), "user_id": r.student_id,
             "student_id": r.student.student_id,
             "status": r.status, "recorded_at": utc_isoformat(r.recorded_at),
             "location": ({
@@ -2666,7 +2731,7 @@ def create_app():
                      class_id=s.class_id, session_id=s.id, subject_user_id=student.id)
         db.session.commit()
         return jsonify(ok=True, record={
-            "id": record.id, "student": student.name,
+            "id": record.id, "student": display_name(student),
             "student_id": student.student_id, "status": status,
         }), 201
 
@@ -3017,7 +3082,7 @@ def create_app():
             "code": c.code,
             "name": c.name,
             "section": c.section,
-            "instructor": c.instructor.name if c.instructor else None,
+            "instructor": display_name(c.instructor) if c.instructor else None,
             "responses": counts.get(c.id, 0),
             "average": round(averages[c.id], 2) if averages.get(c.id) is not None else None,
         } for c in classes]
@@ -3048,7 +3113,7 @@ def create_app():
                 "id": row.id,
                 "rating": row.rating,
                 "comment": row.comment or "",
-                "student": student.name if student else "Removed account",
+                "student": display_name(student) if student else "Removed account",
                 "student_no": (student.student_id or student.username) if student else "",
                 "class": class_.name if class_ else "Removed class",
                 "code": class_.code if class_ else "",
@@ -3135,6 +3200,7 @@ def create_app():
         ensure_cor_status_columns()
         ensure_user_name_columns()
         backfill_user_names()
+        split_student_names_into_parts()
         drop_dead_tables()
     return app
 
