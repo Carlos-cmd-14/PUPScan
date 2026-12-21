@@ -18,6 +18,7 @@ PROGRAM = re.compile(r"PROGRAM DESCRIPTION:\s*(.+?)\s*PROGRAM CODE:\s*([A-Z0-9-]
 CAMPUS = re.compile(r"Campus:\s*(.+?)\s+YEAR LEVEL:\s*(.+?)\s+SECTION:\s*(\S+)")
 ADDRESS = re.compile(r"ADDRESS:\s*(.+?)\s+CONTACT NO:\s*([0-9+() -]{7,})")
 NAME_LINE = re.compile(r"^[A-ZÑÑ.,'\- ]{8,}$")
+NAME_SUFFIXES = ("jr", "sr", "ii", "iii", "iv")
 
 # A subject row: code, title, section code, units, credited units, schedule.
 SUBJECT_ROW = re.compile(
@@ -33,6 +34,40 @@ SUBJECT_STOP = re.compile(r"nothing follows|^x - x", re.I)
 
 def _clean(value):
     return " ".join(value.split()) if value else None
+
+
+def split_printed_name(printed):
+    """Split a printed name line into (first, middle, last).
+
+    A PUP certificate prints "SURNAME, GIVEN MIDDLE" and puts no separator
+    between the given names and the middle name, so the split after the comma
+    cannot be read off the page. The last word is taken as the middle name,
+    which is how a Philippine record prints the mother's maiden surname, and
+    the words before it as the given names. This is a reading, not a certainty:
+    the student sees the three boxes pre-filled and corrects them before
+    anything is saved. A line with no comma is split by position instead.
+    """
+    name = _clean(printed)
+    if not name:
+        return None, None, None
+    if "," in name:
+        last, _, rest = name.partition(",")
+        last = _clean(last)
+        words = _clean(rest).split(" ") if _clean(rest) else []
+        if not words:
+            return None, None, last
+        if len(words) == 1:
+            return words[0], None, last
+        if words[-1].lower().strip(".") in NAME_SUFFIXES:
+            # A suffix belongs to the given name, not in the middle box.
+            return " ".join(words), None, last
+        return " ".join(words[:-1]), words[-1], last
+    # No comma to read from: the last word is the surname and no middle name is
+    # claimed, rather than guessing at one.
+    words = name.split(" ")
+    if len(words) == 1:
+        return words[0], None, None
+    return " ".join(words[:-1]), None, words[-1]
 
 
 def extract_fields(text):
@@ -63,8 +98,13 @@ def extract_fields(text):
         if inside:
             program_campus = _clean(inside.group(1))
 
+    first_name, middle_name, last_name = split_printed_name(name)
+
     return {
         "name": name,
+        "first_name": first_name,
+        "middle_name": middle_name,
+        "last_name": last_name,
         "student_number": student_number.group(1) if student_number else None,
         "academic_year": academic_year.group(1) if academic_year else None,
         "term": _clean(term.group(1)) if term else None,
