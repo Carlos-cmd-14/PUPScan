@@ -488,6 +488,48 @@ def ensure_cor_term_columns():
             connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
 
 
+def ensure_feedback_anonymity():
+    """Take the student out of the feedback table, and add the dedupe key.
+
+    An existing row cannot be made anonymous by editing it, so the student column
+    is dropped outright. Feedback rows are the student's words about a class;
+    there is no reason for the database to hold who said them.
+    """
+    if not inspect(db.engine).has_table("feedback"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("feedback")}
+    table_name = db.engine.dialect.identifier_preparer.quote("feedback")
+    with db.engine.begin() as connection:
+        if "student_id" in columns:
+            try:
+                connection.execute(text(f"ALTER TABLE {table_name} DROP COLUMN student_id"))
+            except Exception:
+                # SQLite before 3.35 cannot drop a column. The column stays but is
+                # never written again, so no new row carries a student.
+                pass
+        for name, kind in (("session_id", "INTEGER"), ("submission_key", "VARCHAR(64)")):
+            if name not in columns:
+                connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
+        try:
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS ix_feedback_submission_key "
+                f"ON {table_name} (submission_key)"
+            ))
+        except Exception:
+            pass
+
+
+def feedback_submission_key(user_id, session_id):
+    """A one-way value standing in for 'this student, this session'.
+
+    It is the only thing on the row that knows a student was involved, and it can
+    only be recomputed by someone holding the server's secret. It is never sent to
+    a client and never displayed.
+    """
+    message = f"feedback-v1:{int(user_id)}:{int(session_id)}".encode()
+    return hmac.new(str(app.config["SECRET_KEY"]).encode(), message, hashlib.sha256).hexdigest()
+
+
 def ensure_totp_columns():
     """Add the two-factor columns to an existing user table."""
     if not inspect(db.engine).has_table("user"):
@@ -3433,23 +3475,49 @@ def create_app():
             FEEDBACK_PAGE_SIZE
         ).offset((page_number - 1) * FEEDBACK_PAGE_SIZE).all()
         classes_by_id = {c.id: c for c in classes}
-        students = {u.id: u for u in User.query.filter(
-            User.id.in_({row.student_id for row in rows})
-        ).all()} if rows else {}
+        session_ids = {row.session_id for row in rows if row.session_id}
+        sessions_by_id = {
+            s.id: s for s in AttendanceSession.query.filter(
+                AttendanceSession.id.in_(session_ids)
+            ).all()
+        } if session_ids else {}
+        # How many students attended each session a response came from. In a
+        # session with one attendee the instructor knows who was there, so naming
+        # the session or the exact minute would name the author. Those rows carry
+        # the class and the date only; the decision is made here, not in a
+        # template that could be read past.
+        session_attendance = {}
+        if session_ids:
+            for session_id, attendees in db.session.query(
+                AttendanceRecord.session_id, func.count(AttendanceRecord.id)
+            ).filter(
+                AttendanceRecord.session_id.in_(session_ids)
+            ).group_by(AttendanceRecord.session_id).all():
+                session_attendance[session_id] = attendees
         items = []
         for row in rows:
-            student = students.get(row.student_id)
             class_ = classes_by_id.get(row.class_id)
+            session = sessions_by_id.get(row.session_id)
+            attendees = session_attendance.get(row.session_id, 0) if row.session_id else 0
+            identifiable = attendees <= 1
+            # No student field of any kind: a response has no author here.
             items.append({
                 "id": row.id,
                 "rating": row.rating,
                 "comment": row.comment or "",
-                "student": display_name(student) if student else "Removed account",
-                "student_no": (student.student_id or student.username) if student else "",
                 "class": class_.name if class_ else "Removed class",
                 "code": class_.code if class_ else "",
                 "section": class_.section if class_ else "",
-                "time": utc_isoformat(row.created_at),
+                "session": "" if identifiable else (session.title if session else ""),
+                "session_date": (
+                    session.session_date.isoformat()
+                    if session and session.session_date and not identifiable else None
+                ),
+                "time": (
+                    row.created_at.date().isoformat()
+                    if identifiable and row.created_at else utc_isoformat(row.created_at)
+                ),
+                "time_precision": "date" if identifiable else "datetime",
             })
 
         return jsonify(
@@ -3469,47 +3537,70 @@ def create_app():
             has_more=page_number * FEEDBACK_PAGE_SIZE < total,
         )
 
-    @app.get("/api/feedback/classes")
+    @app.get("/api/feedback/sessions")
     @roles_required("Student")
-    def feedback_classes():
-        rows = Class.query.join(
-            AttendanceSession, AttendanceSession.class_id == Class.id
-        ).join(
-            AttendanceRecord, AttendanceRecord.session_id == AttendanceSession.id
-        ).filter(
-            AttendanceRecord.student_id == current_user.id
-        ).distinct().order_by(Class.name, Class.section).all()
+    def feedback_sessions():
+        """The sessions this student may comment on: the ones they attended.
+
+        A session, not a class, because that is the occasion they sat through and
+        the unit the one-response rule counts.
+        """
+        rows = (db.session.query(AttendanceSession, Class)
+                .join(Class, Class.id == AttendanceSession.class_id)
+                .join(AttendanceRecord, AttendanceRecord.session_id == AttendanceSession.id)
+                .filter(AttendanceRecord.student_id == current_user.id)
+                .order_by(AttendanceSession.session_date.desc(), AttendanceSession.id.desc())
+                .all())
         return jsonify([{
-            "id": c.id,
-            "code": c.code,
-            "name": c.name,
-            "section": c.section,
-        } for c in rows])
+            "id": session.id,
+            "class_id": course.id,
+            "code": course.code,
+            "name": course.name,
+            "section": course.section,
+            "date": session.session_date.isoformat() if session.session_date else None,
+            "title": session.title,
+        } for session, course in rows])
 
     @app.post("/api/feedback")
     @roles_required("Student")
     def submit_feedback():
+        """Take one response and store nothing that says who wrote it.
+
+        The response is tied to a session the student actually attended. The
+        one-per-session rule is enforced on a key only this server can recompute,
+        so two rows can never come from one student and one session, and the row
+        itself carries no student.
+        """
         d = request.get_json(silent=True) or {}
         try:
-            class_id = int(d.get("class_id"))
+            session_id = int(d.get("session_id"))
             rating = int(d.get("rating", 0))
         except (TypeError, ValueError):
-            return jsonify(error="Select a class and rating"), 400
-        c = db.session.get(Class, class_id)
-        attended = c and AttendanceRecord.query.join(
-            AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id
-        ).filter(
-            AttendanceRecord.student_id == current_user.id,
-            AttendanceSession.class_id == c.id,
-        ).first()
-        if not attended:
-            return jsonify(error="You can only leave feedback for a class you have attended"), 403
+            return jsonify(error="Select a session and a rating"), 400
         if rating < 1 or rating > 5:
             return jsonify(error="Rating must be from 1 to 5"), 400
-        db.session.add(Feedback(student_id=current_user.id, class_id=c.id, rating=rating,
-                                comment=str(d.get("comment", "")).strip()))
-        record_audit(current_user.id, "feedback_submitted", f"{c.code} {c.section}",
-                     class_id=c.id, subject_user_id=current_user.id)
+        session = db.session.get(AttendanceSession, session_id)
+        attended = session is not None and AttendanceRecord.query.filter_by(
+            student_id=current_user.id, session_id=session.id
+        ).first()
+        if not attended:
+            return jsonify(error="You can only leave feedback for a session you attended"), 403
+        key = feedback_submission_key(current_user.id, session.id)
+        if Feedback.query.filter_by(submission_key=key).first():
+            return jsonify(error="You have already given feedback for that session"), 409
+        comment = str(d.get("comment", "")).strip()[:1000]
+        db.session.add(Feedback(
+            class_id=session.class_id,
+            session_id=session.id,
+            rating=rating,
+            comment=comment or None,
+            submission_key=key,
+        ))
+        # The log records the class, never the response or the responder.
+        record_audit(current_user.id, "feedback_submitted",
+                     f"{session.class_.code} {session.class_.section}"
+                     if session.class_ else "Class feedback",
+                     class_id=session.class_id)
         db.session.commit()
         return jsonify(ok=True)
 
@@ -3530,6 +3621,7 @@ def create_app():
         ensure_cor_columns()
         ensure_cor_status_columns()
         ensure_cor_term_columns()
+        ensure_feedback_anonymity()
         seed_academic_terms()
         ensure_user_name_columns()
         backfill_user_names()
