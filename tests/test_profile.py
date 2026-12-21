@@ -50,18 +50,27 @@ class ProfileTests(unittest.TestCase):
         )
         self.assertEqual(consent.status_code, 200)
 
-    def test_cor_upload_sets_upload_based_verification(self):
+    @staticmethod
+    def certificate_data():
+        """Bytes that are a PDF as far as the uploader is concerned, with no text
+        layer to read: the app accepts it and pre-fills nothing, which is the
+        case this test is about. It carries no term, so nothing is refused."""
+        return b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< >>\n%%EOF\n"
+
+    def test_cor_upload_awaits_review(self):
         before = self.client.get("/api/profile")
         self.assertFalse(before.json["cor_uploaded"])
         upload = self.client.post("/api/profile/cor", data={
-            "file": (io.BytesIO(self.image_data()), "registration.png"),
+            "file": (io.BytesIO(self.certificate_data()), "registration.pdf"),
         })
 
         self.assertEqual(upload.status_code, 200)
+        # An upload is not a verification any more: it waits for an Administrator.
         self.assertTrue(upload.json["verified"])
         profile = self.client.get("/api/profile")
         self.assertTrue(profile.json["cor_uploaded"])
-        self.assertEqual(profile.json["verification_label"], "Verified (COR uploaded)")
+        self.assertEqual(profile.json["verification_label"], "Awaiting review")
+        self.assertEqual(profile.json["cor_status"], "awaiting")
         self.assertTrue(self.client.get("/api/dashboard").json["cor_uploaded"])
 
     def test_invalid_certificate_content_is_rejected(self):
@@ -101,7 +110,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_only_administrators_can_download_student_cor(self):
         self.client.post("/api/profile/cor", data={
-            "file": (io.BytesIO(self.image_data()), "registration.png"),
+            "file": (io.BytesIO(self.certificate_data()), "registration.pdf"),
         })
         denied = self.client.get(f"/api/users/{self.student_id}/cor")
         self.assertEqual(denied.status_code, 403)
@@ -115,7 +124,7 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(students[0]["cor_uploaded"])
         allowed = self.client.get(f"/api/users/{self.student_id}/cor")
         self.assertEqual(allowed.status_code, 200)
-        self.assertEqual(allowed.mimetype, "image/png")
+        self.assertEqual(allowed.mimetype, "application/pdf")
         self.assertIn("attachment", allowed.headers["Content-Disposition"])
 
 
