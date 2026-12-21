@@ -45,13 +45,13 @@
         <li>Class and enrollment details, attendance status, and the date and time an attendance record is submitted.</li>
         <li>For a QR attendance scan, the browser may ask to use your location. The system stores the calculated distance, reported accuracy, and geofence result; it does not retain the raw latitude and longitude.</li>
         <li>Feedback submitted in the system and activity records needed to support account security and attendance review.</li>
-        <li>Profile pictures and certificates of registration uploaded by students. Pictures are resized before storage. COR files are stored for the upload-based prototype status and may be downloaded by administrators for review.</li>
+        <li>Profile pictures and certificates of registration uploaded by students. Pictures are resized before storage. COR files are stored so their details can be read and confirmed by the student, and so an administrator can review the certificate and record a decision on it.</li>
         <li>Essential session and security information used to keep you signed in and protect requests.</li>
       </ul>
 
       <h2>How information is used and who can see it</h2>
       <p>Information is used to operate attendance, manage classes and accounts, review attendance records, produce authorized reports, and support prototype testing and approved research. Students can see their own records and uploaded profile materials; instructors can see records for their assigned classes; administrators can access system records and student COR uploads. Profile pictures are visible only to the account holder in this prototype.</p>
-      <p>A student is currently marked “Verified” when a COR file is present. This is an automatic upload-based indicator, not an administrator's confirmation that the document is valid. Manual verification is not implemented yet.</p>
+      <p>A student uploads a certificate of registration as a PDF. The app reads the details from the document and the student confirms them. An administrator then reviews the certificate and either approves it, which marks the account Verified, or flags it with a reason the student can see. Until that review the account shows as Awaiting review; uploading a file does not by itself make an account Verified.</p>
       <p>The application is hosted by Render and its database is hosted by Neon. Some features load software libraries from public content-delivery services. These providers process the requests needed to deliver the service.</p>
 
       <h2>Location and attendance</h2>
