@@ -761,7 +761,7 @@ const TABBAR = {
     left: ["Dashboard", "Students"],
     right: ["Classes"],
     action: { icon: "plus", label: "Create", sheet: [["Add student", "Students"], ["Add instructor", "Instructors"], ["Create class", "Classes"]] },
-    more: ["Instructors", "Monitoring", "Reports", "Feedback", "Activity Log"],
+    more: ["Instructors", "Monitoring", "Reports", "Activity Log"],
   },
   Instructor: {
     left: ["Dashboard", "My Classes"],
@@ -857,7 +857,9 @@ function bindTabbar() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Feedback", "Activity Log", "Admin"],
+  // Feedback is the instructor's, about their own teaching, so it is not in the
+  // Administrator's list and the server refuses it there as well.
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Activity Log", "Admin"],
   Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
   Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
 };
@@ -3917,6 +3919,10 @@ async function renderReports(main, prefill) {
 }
 
 async function renderFeedback(main) {
+  // Feedback is the instructor's and the student's. An Administrator reaching
+  // this page at all would be a mistake, so they go back to their dashboard
+  // rather than seeing a page built for someone else.
+  if(currentUser.role==="Administrator") return navigate("Dashboard");
   if(currentUser.role!=="Student") return renderFeedbackOverview(main);
   const classes=await api("/api/feedback/classes",{method:"GET"});
   if(!classes.length) {
