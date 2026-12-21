@@ -3650,6 +3650,8 @@ function closeCustomSelect(refocus) {
 
 function placeCustomSelect(state) {
   const { popup, trigger } = state;
+  // An anchored list is positioned by its stylesheet, not by arithmetic.
+  if (popup.classList.contains("select-popup-inline")) return;
   const rect = trigger.getBoundingClientRect();
   const gap = 4;
   const room = 320;
@@ -3724,8 +3726,24 @@ function openCustomSelect(select, shell, trigger) {
     if (option.disabled) item.setAttribute("aria-disabled", "true");
     popup.appendChild(item);
   });
-  const host = select.closest("dialog[open]") || document.body;
-  host.appendChild(popup);
+  // Inside a dialog the list is anchored to its own field instead of being
+  // placed with viewport coordinates. A dialog can create a containing block
+  // for fixed-position children (any transform does it, including one left
+  // behind by an entrance animation), which would put a fixed-position list in
+  // the wrong place. An absolutely positioned list inside the field's wrapper
+  // moves with the dialog, so it cannot be misplaced whatever the browser does
+  // with transforms. It opens upward when the field sits low in the dialog.
+  const dialog = select.closest("dialog[open]");
+  const host = dialog || document.body;
+  if (dialog) {
+    popup.classList.add("select-popup-inline");
+    const fieldRect = trigger.getBoundingClientRect();
+    const dialogRect = dialog.getBoundingClientRect();
+    const roomBelow = dialogRect.bottom - fieldRect.bottom;
+    const roomAbove = fieldRect.top - dialogRect.top;
+    if (roomBelow < 220 && roomAbove > roomBelow) popup.classList.add("select-popup-up");
+  }
+  (dialog ? shell : host).appendChild(popup);
   const state = {
     select, shell, trigger, popup,
     index: Math.max(0, selectedIndex),
