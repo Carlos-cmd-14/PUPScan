@@ -989,6 +989,19 @@ def create_app():
     def index():
         return render_template("index.html")
 
+    # The Admin page has its own address so a typed URL or a reload lands on it.
+    # It is refused for everyone else exactly the way the admin-only APIs are:
+    # a signed-out visitor gets the shell (and the sign-in form), a signed-in
+    # non-Administrator gets 403, never the page.
+    @app.get("/admin")
+    @limiter.limit(SHELL_LIMIT)
+    def admin_page():
+        if not current_user.is_authenticated:
+            return render_template("index.html")
+        if current_user.role != "Administrator":
+            abort(403)
+        return render_template("index.html")
+
     # A second address for the same landing page, so there is a URL the crawler
     # has genuinely never seen. The page is identical; only the canonical differs.
     @app.get("/share")
@@ -1403,9 +1416,12 @@ def create_app():
     def users():
         role = request.args.get("role")
         search = request.args.get("search", "").lower()
-        query = User.query.filter(User.role.in_(["Student", "Instructor"]))
-        if role:
-            query = query.filter_by(role=role)
+        if role == "all":
+            query = User.query
+        elif role in ("Student", "Instructor", "Administrator"):
+            query = User.query.filter_by(role=role)
+        else:
+            query = User.query.filter(User.role.in_(["Student", "Instructor"]))
         users = query.order_by(User.name).all()
         if search:
             users = [u for u in users if search in u.name.lower() or search in (u.username or "").lower()
@@ -1475,13 +1491,15 @@ def create_app():
     def create_user():
         d = request.get_json(silent=True) or {}
         role = d.get("role")
-        if role not in ("Student", "Instructor"):
-            return jsonify(error="Role must be Student or Instructor"), 400
+        if role not in ("Student", "Instructor", "Administrator"):
+            return jsonify(error="Role must be Student, Instructor, or Administrator"), 400
         username = str(d.get("username", "")).strip()
         email = str(d.get("email", "")).strip().lower()
         password = str(d.get("password", ""))
         name = str(d.get("name", "")).strip()
         student_id = str(d.get("student_id", "")).strip() or None
+        if role != "Student":
+            student_id = None
         if not name or len(name) > 120:
             return jsonify(error="Name is required and must be 120 characters or fewer"), 400
         if len(username) < 3 or len(password) < 8:
@@ -1544,6 +1562,8 @@ def create_app():
             return jsonify(error="User not found"), 404
         if u.id == current_user.id:
             return jsonify(error="You cannot remove your own account"), 409
+        if u.role == "Administrator" and User.query.filter_by(role="Administrator").count() <= 1:
+            return jsonify(error="At least one Administrator must remain"), 409
         has_records = AttendanceRecord.query.filter_by(student_id=u.id).count() > 0
         has_enrolments = Enrollment.query.filter_by(user_id=u.id).count() > 0
         if not has_records and not has_enrolments:
