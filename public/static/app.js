@@ -15,6 +15,9 @@ const CHECK_IN_MESSAGES = {
   token_invalid: "This check-in link is not valid. Ask your instructor for a fresh QR code.",
   token_missing: "This check-in link is missing its code. Scan the QR code again.",
   session_ended: "This attendance session has ended, so it can no longer record attendance.",
+  // The server's own reason for the same thing, which the message map did not
+  // carry, so the student saw the raw error instead of this sentence.
+  session_inactive: "This attendance session has ended, so it can no longer record attendance.",
   session_not_started: "This attendance session has not started yet. Try again once your instructor starts it.",
   code_expired: "This code has expired. Ask your instructor to refresh the code and scan the new one.",
   code_rotated: "That code just changed. Scan the new code on your instructor's screen.",
@@ -253,6 +256,125 @@ function enterApp(message) {
   if (message) toast(message, "success");
 }
 
+/* ---------------------------------------------------------------------------
+   Sounds.
+
+   Four moments, and no others: a check-in that was recorded, a check-in the
+   server refused, an instructor starting a session, and an instructor ending
+   one. A student holding a phone at a QR code is not looking at the screen, so
+   these are feedback, not decoration. Everything else in the app stays silent
+   on purpose: no clicks, no navigation, no form submits.
+
+   The library is Pipiu (MIT), vendored under /static/vendor. If it never
+   loads, if the browser refuses audio, or if the reader has muted it, every
+   call here does nothing and the scan flow behaves exactly as it did before.
+   The phone's own silent switch is respected by the browser, and nothing is
+   played before a real gesture: the engine is unlocked inside the tap that
+   starts the work, and the cue plays when the answer arrives.
+   --------------------------------------------------------------------------- */
+const SOUND_KEY = "pupscan-sound";
+const SOUND_CUES = {
+  checkIn: "success",
+  checkInFailed: "error",
+  sessionStart: "open",
+  sessionStop: "close",
+};
+
+function soundEnabled() {
+  try {
+    return localStorage.getItem(SOUND_KEY) !== "off";
+  } catch (error) {
+    // No storage means no way to remember a choice, so the default stands.
+    return true;
+  }
+}
+
+function soundEngine() {
+  const lib = window.Pipiu;
+  return lib && lib.pipiu ? lib : null;
+}
+
+// Called inside a tap, before any awaiting, so the browser has the gesture it
+// needs to allow audio later. Silent: it only opens the context.
+function unlockSounds() {
+  if (!soundEnabled()) return;
+  const lib = soundEngine();
+  if (!lib || !lib.pipiu) return;
+  try {
+    if (typeof lib.pipiu.initialize === "function") {
+      const started = lib.pipiu.initialize();
+      if (started && typeof started.catch === "function") started.catch(() => {});
+    }
+  } catch (error) {
+    // Nothing to do: the scan flow does not depend on this.
+  }
+}
+
+// Play one of the four cues. Never throws, never awaited, never blocks the
+// flow it belongs to.
+function playCue(name) {
+  if (!soundEnabled()) return;
+  const lib = soundEngine();
+  if (!lib || !lib.pipiu || typeof lib.pipiu.play !== "function") return;
+  const sound = SOUND_CUES[name];
+  if (!sound) return;
+  try {
+    const result = lib.pipiu.play(sound);
+    if (result && typeof result.catch === "function") result.catch(() => {});
+  } catch (error) {
+    // Silence is the fallback, exactly as if the library were absent.
+  }
+}
+
+function applySoundPreference() {
+  const lib = soundEngine();
+  if (!lib || typeof lib.setMuted !== "function") return;
+  try {
+    lib.setMuted(!soundEnabled());
+  } catch (error) {
+    // Ignore: the toggle still works for the next visit.
+  }
+}
+
+// withWord says the switch's own label must carry the word, for the place where
+// nothing else on the row names it (the sidebar, beside the theme switch).
+function soundToggleMarkup(withWord = false) {
+  const on = soundEnabled();
+  const text = withWord ? (on ? "Sound on" : "Sound off") : (on ? "On" : "Off");
+  return `<button type="button" class="theme-toggle sound-toggle" data-sound-toggle${withWord ? ' data-sound-word="1"' : ""} role="switch" aria-checked="${on ? "true" : "false"}" aria-label="Sound effects" data-state="${on ? "on" : "off"}"><span class="theme-toggle-track" aria-hidden="true"><span class="theme-toggle-knob"></span></span><span class="theme-toggle-label">${text}</span></button>`;
+}
+
+function applySoundToggles() {
+  const on = soundEnabled();
+  document.querySelectorAll("[data-sound-toggle]").forEach(button => {
+    button.setAttribute("aria-checked", on ? "true" : "false");
+    button.dataset.state = on ? "on" : "off";
+    const label = button.querySelector(".theme-toggle-label");
+    if (label) {
+      const withWord = button.dataset.soundWord === "1";
+      label.textContent = withWord ? (on ? "Sound on" : "Sound off") : (on ? "On" : "Off");
+    }
+  });
+}
+
+function toggleSound() {
+  const next = !soundEnabled();
+  try {
+    localStorage.setItem(SOUND_KEY, next ? "on" : "off");
+  } catch (error) {
+    // Without storage the choice lasts this page only.
+  }
+  applySoundToggles();
+  applySoundPreference();
+}
+
+document.addEventListener("click", event => {
+  const button = event.target.closest ? event.target.closest("[data-sound-toggle]") : null;
+  if (!button) return;
+  event.preventDefault();
+  toggleSound();
+});
+
 const THEME_KEY = "pupscan-theme";
 function preferredTheme() {
   const stored = localStorage.getItem(THEME_KEY);
@@ -271,6 +393,11 @@ function applyTheme(theme) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", theme === "dark" ? "#120B0D" : "#8C1D40");
 }
+function initSound() {
+  applySoundPreference();
+  applySoundToggles();
+}
+
 function initTheme() {
   applyTheme(preferredTheme());
 }
@@ -364,6 +491,8 @@ function renderCheckIn(token) {
   };
   const checkIn = async event => {
     const button = event.currentTarget;
+    // Inside the tap, so the browser allows the cue that follows the answer.
+    unlockSounds();
     button.disabled = true;
     status.textContent = "Checking your location…";
     const { position, error: locationError } = await getAttendanceLocation();
@@ -393,6 +522,7 @@ function renderCheckIn(token) {
         });
       } else if (CHECK_IN_MESSAGES[error.reason]) {
         button.remove();
+        playCue("checkInFailed");
         showResultCard({
           tone: "warning",
           title: "This check-in did not go through",
@@ -402,6 +532,9 @@ function renderCheckIn(token) {
       } else {
         button.disabled = false;
         status.textContent = error.message;
+        // The scan did not go through at all: same refusal cue, so a student
+        // who is not looking knows to try again.
+        playCue("checkInFailed");
       }
     }
   };
@@ -800,6 +933,7 @@ function tabbarMarkup() {
   <section class="more-sheet" id="moreSheet" role="dialog" aria-modal="true" aria-labelledby="moreSheetTitle" hidden>
     <h2 id="moreSheetTitle">More</h2>
     <div class="more-list">${cfg.more.map(name => `<button class="more-item" data-tab="${esc(name)}"><span class="more-icon">${navIcon(name, 22)}</span><span>${esc(name)}</span></button>`).join("")}</div>
+    <div class="more-sound"><span class="more-sound-label">Sound</span>${soundToggleMarkup()}</div>
     <button class="secondary more-close" data-more-close="1">Close</button>
   </section>`;
 }
@@ -869,7 +1003,7 @@ function renderShell() {
     `<button class="nav-item ${page === name ? "active" : ""}" data-page="${esc(name)}">${esc(name)}</button>`
   ).join("");
   app.innerHTML = `<div class="app-shell">
-    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy?from=app" >Data Policy</a><a href="/terms?from=app">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}</div></div></aside>
+    <aside class="sidebar"><div class="sidebar-brand"><img src="/image.png" alt=""><div><strong>PUPScan</strong><small>Quezon City Campus</small></div></div><nav>${nav}</nav><div class="sidebar-legal"><a href="/data-policy?from=app" >Data Policy</a><a href="/terms?from=app">Terms and Conditions</a><div class="sidebar-theme">${themeToggleMarkup()}${soundToggleMarkup(true)}</div></div></aside>
     <div class="workspace">
       <header class="topbar"><button id="menuButton" class="menu-button" aria-label="Open menu" aria-expanded="false">☰</button><img class="mobile-brand-icon" src="/static/favicon.png" alt=""><div class="topbar-title">${esc(page)}</div>${currentUser.role === "Instructor" ? notificationsButtonMarkup() : ""}<div class="user-menu"><button id="avatarButton" class="avatar-control" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="avatarMenu" aria-label="Account menu"><span class="avatar-stack"><span class="avatar avatar-button">${esc(initials(currentUser.name))}</span><span class="avatar-chevron" aria-hidden="true"><svg viewBox="0 0 12 12" width="9" height="9" focusable="false"><path d="M2.2 4.4 6 8.2l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></span><span class="user-identity"><strong>${esc(currentUser.name)}</strong><small>${esc(currentUser.role)}</small></span></button><section id="avatarMenu" class="avatar-menu" role="menu" aria-label="Account" hidden></section></div></header>
       <main id="mainContent" class="main-content"></main>
@@ -2824,11 +2958,13 @@ async function renderSessions(main, liveOnly=false) {
       d.duration_minutes=Number(d.duration_minutes);
       d.pulse_enabled=d.pulse_enabled==="on";
       submitButton.disabled=true;
+      unlockSounds();
       try{
         const created=await api("/api/sessions",{method:"POST",body:JSON.stringify(d)});
         const started=await api(`/api/sessions/${created.id}/start`,{method:"POST",body:"{}"});
         dialog.close();
         toast("Session started","success");
+        playCue("sessionStart");
         renderLiveMonitor(main,created.id,started);
       }catch(e){
         toast(e.message);
@@ -2840,7 +2976,8 @@ async function renderSessions(main, liveOnly=false) {
   document.querySelectorAll("[data-start]").forEach(b=>b.onclick=async()=>{
     const s=sessions.find(x=>x.id===Number(b.dataset.start));
     if(!confirm(`Start "${s.title}" now? The QR token will become active immediately.`))return;
-    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
+    unlockSounds();
+    try{const data=await api(`/api/sessions/${b.dataset.start}/start`,{method:"POST",body:"{}"});toast("Session started", "success");playCue("sessionStart");renderLiveMonitor(main,Number(b.dataset.start),data);}catch(e){toast(e.message);}
   });
   document.querySelectorAll("[data-remove-session]").forEach(b=>b.onclick=async()=>{
     const s=sessions.find(x=>x.id===Number(b.dataset.removeSession));
@@ -2853,7 +2990,7 @@ async function renderSessions(main, liveOnly=false) {
     b.disabled=true;
     try{await api(`/api/sessions/${b.dataset.reopen}/reopen`,{method:"POST",body:"{}"});toast("Session reopened","success");renderSessions(main,liveOnly);}catch(e){b.disabled=false;toast(e.message);}
   });
-  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
+  document.querySelectorAll("[data-end]").forEach(b=>b.onclick=async()=>{if(!confirm("End this attendance session? Students without a record will be marked absent."))return;unlockSounds();try{const result=await api(`/api/sessions/${b.dataset.end}/end`,{method:"POST",body:"{}"});playCue("sessionStop");showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});renderSessions(main,liveOnly);}catch(e){toast(e.message);}});
 }
 
 let qrRotation = null;
@@ -2984,7 +3121,7 @@ async function renderLiveMonitor(main, sessionId, qrPayload) {
     }
   };
   const endMonitorButton=document.querySelector("#endMonitor");
-  if(endMonitorButton) endMonitorButton.onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});navigate("Attendance Sessions");}};
+  if(endMonitorButton) endMonitorButton.onclick=async()=>{if(confirm("End this attendance session? Students without a record will be marked absent.")){unlockSounds();const result=await api(`/api/sessions/${sessionId}/end`,{method:"POST",body:"{}"});playCue("sessionStop");showResultCard({tone:"success",title:"Session ended",message:"Students without a check-in were marked absent.",rows:[{label:"Marked absent",value:`${result.absent_recorded||0} student${(result.absent_recorded||0)===1?"":"s"}`}],primary:"Done"});navigate("Attendance Sessions");}};
   const liveRecords=document.querySelector("#liveRecords");
   const allowSelectedButton=document.querySelector("#allowSelectedRecords");
   const selectionCount=document.querySelector("#bulkSelectionCount");
@@ -3444,6 +3581,9 @@ function checkInMeasurementRows(result) {
 function showCheckInResultCard(result) {
   const data = result || {};
   const pending = data.status === "Pending review";
+  // The check-in was recorded, so the student hears it land, whether or not the
+  // instructor will look at it later.
+  playCue("checkIn");
   showResultCard({
     tone: pending ? "warning" : "success",
     title: pending ? "Check-in sent for review" : "You're checked in",
@@ -4337,4 +4477,5 @@ function initCustomSelects() {
 }
 
 initTheme();
+initSound();
 init();
