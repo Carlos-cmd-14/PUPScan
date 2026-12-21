@@ -5,7 +5,7 @@ from datetime import date, datetime
 os.environ["DATABASE_URL"] = "sqlite://"
 
 from app import app, db
-from models import AttendanceRecord, AttendanceSession, Class, Enrollment, User
+from models import AttendanceRecord, AttendanceSession, Class, Enrollment, Feedback, User
 
 
 class FeedbackTests(unittest.TestCase):
@@ -34,6 +34,7 @@ class FeedbackTests(unittest.TestCase):
             )
             db.session.add(session)
             db.session.flush()
+            self.attended_session_id = session.id
             db.session.add(AttendanceRecord(
                 session_id=session.id,
                 student_id=student.id,
@@ -70,31 +71,50 @@ class FeedbackTests(unittest.TestCase):
         db.session.flush()
         return class_.id
 
-    def test_feedback_class_list_includes_only_attended_classes(self):
-        response = self.client.get("/api/feedback/classes")
+    def test_feedback_session_list_includes_only_attended_sessions(self):
+        response = self.client.get("/api/feedback/sessions")
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            [class_["id"] for class_ in response.get_json()],
-            [self.attended_class_id],
-        )
+        rows = response.get_json()
+        self.assertEqual([row["id"] for row in rows], [self.attended_session_id])
+        self.assertEqual(rows[0]["class_id"], self.attended_class_id)
 
-    def test_student_cannot_submit_feedback_for_unattended_class(self):
+    def test_student_cannot_submit_feedback_for_an_unattended_session(self):
         response = self.client.post("/api/feedback", json={
-            "class_id": self.enrolled_class_id,
+            "session_id": self.attended_session_id + 1,
             "rating": 5,
         })
 
         self.assertEqual(response.status_code, 403)
         self.assertIn("attended", response.get_json()["error"])
 
-    def test_student_can_submit_feedback_for_attended_class(self):
+    def test_student_can_submit_feedback_for_an_attended_session(self):
         response = self.client.post("/api/feedback", json={
-            "class_id": self.attended_class_id,
+            "session_id": self.attended_session_id,
             "rating": 5,
+            "comment": "Clear lectures",
         })
 
         self.assertEqual(response.status_code, 200)
+        # The row knows the class and the session, and nothing about the student.
+        with app.app_context():
+            row = db.session.query(Feedback).one()
+            self.assertEqual(row.class_id, self.attended_class_id)
+            self.assertEqual(row.session_id, self.attended_session_id)
+            self.assertEqual(row.comment, "Clear lectures")
+            self.assertTrue(row.submission_key)
+            self.assertFalse(hasattr(row, "student_id"))
+
+    def test_one_response_per_student_per_session(self):
+        first = self.client.post("/api/feedback", json={
+            "session_id": self.attended_session_id, "rating": 5,
+        })
+        self.assertEqual(first.status_code, 200)
+        second = self.client.post("/api/feedback", json={
+            "session_id": self.attended_session_id, "rating": 1,
+        })
+        self.assertEqual(second.status_code, 409)
+        self.assertIn("already", second.get_json()["error"])
 
 
 if __name__ == "__main__":
