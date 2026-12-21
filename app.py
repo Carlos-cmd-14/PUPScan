@@ -1174,6 +1174,11 @@ def create_app():
     @app.put("/api/profile/name")
     @login_required
     def update_profile_name():
+        # A name is set once, at sign-up or from the certificate, and frozen
+        # after that. Otherwise a student can rename themselves to match any
+        # document, and matching an account against a COR means nothing.
+        if current_user.role != "Administrator":
+            return jsonify(error="Your name can only be changed by an Administrator"), 403
         data = request.get_json(silent=True) or {}
         surname = " ".join(str(data.get("surname", "")).split())
         given_name = " ".join(str(data.get("given_name", "")).split())
@@ -1298,8 +1303,11 @@ def create_app():
         if name and name != current_user.name:
             if len(name) > 120:
                 return jsonify(error="That name is too long"), 400
-            current_user.name = name
-            apply_name_split(current_user)
+            if profile.cor_details_confirmed_at:
+                notes.append("Your name was already set from a certificate, so it was left unchanged.")
+            else:
+                current_user.name = name
+                apply_name_split(current_user)
 
         student_number = str(d.get("student_number", "")).strip()
         if student_number and student_number != (current_user.student_id or ""):
@@ -1704,6 +1712,9 @@ def create_app():
         for field in ("name", "student_id"):
             if field in d:
                 setattr(u, field, str(d[field]).strip() or None)
+        if "name" in d:
+            # Keep the register's surname sort in step with a corrected name.
+            apply_name_split(u)
         if "active" in d:
             u.active = bool(d["active"])
         if d.get("password"):
