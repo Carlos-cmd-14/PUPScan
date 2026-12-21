@@ -1248,7 +1248,7 @@ function navigate(name, options) {
   const main = document.querySelector("#mainContent");
   if (!main) return;
   main.innerHTML = skeletonForView(name, options);
-  if (name === "Dashboard") renderDashboard(main);
+  if (name === "Dashboard") renderDashboard(main).then(() => offerAdminClaim(main));
   else if (name === "Edit Profile") renderProfile(main);
   else if (name === "Students" || name === "Instructors") renderUsers(main, name === "Students" ? "Student" : "Instructor");
   else if (name === "Classes" || name === "My Classes") renderClasses(main);
@@ -1872,6 +1872,36 @@ async function renderAdmin(main) {
       renderAdmin(main);
     } catch (error) { button.disabled = false; toast(error.message); }
   });
+}
+
+// Until an Administrator exists, nobody can open the Admin page. This offers the
+// signed-in account the role, once. The server decides whether the offer is real
+// and stops honouring it as soon as an Administrator exists.
+async function offerAdminClaim(main) {
+  if (!currentUser || currentUser.role === "Administrator") return;
+  let status;
+  try { status = await api("/api/admin-claim", { method: "GET" }); } catch (error) { return; }
+  if (!status || !status.claimable) return;
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  panel.innerHTML = `<div class="panel-head"><h2>Set up administration</h2></div>
+    <p class="muted">No account on PUPScan holds the Administrator role yet, so nobody can open the Admin page. This offer is withdrawn as soon as an Administrator exists.</p>
+    <div class="form-actions"><button class="primary" id="claimAdmin" type="button">Make this account the Administrator</button></div>`;
+  main.prepend(panel);
+  const button = panel.querySelector("#claimAdmin");
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const result = await api("/api/admin-claim", { method: "POST", body: "{}" });
+      currentUser.role = result.role;
+      toast("This account is now the Administrator", "success");
+      page = "Admin";
+      renderShell();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
+  };
 }
 
 async function renderUsers(main, role) {
