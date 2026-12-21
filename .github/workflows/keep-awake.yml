@@ -1,0 +1,38 @@
+name: Keep PUPScan awake
+
+# Render spins a free web service down after 15 minutes without inbound
+# traffic. A request every 5 minutes (GitHub's minimum cron interval) keeps
+# one always-awake service inside the 750 free instance hours a month.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+# Nothing here writes to the repository.
+permissions:
+  contents: read
+
+# A slow response must not stack runs on top of each other.
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping the site
+        run: |
+          # 60s allows for a cold boot: a sleeping instance takes ~23s to
+          # answer, and the whole point of the run is to survive that.
+          status=$(curl --silent --show-error --output /dev/null \
+            --write-out '%{http_code}' \
+            --max-time 60 \
+            --user-agent 'PUPScan keep-alive (GitHub Actions scheduled workflow)' \
+            https://pupscan.onrender.com/)
+          echo "pupscan.onrender.com answered HTTP $status"
+          if [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+            echo "::error::pupscan.onrender.com returned HTTP $status"
+            exit 1
+          fi
