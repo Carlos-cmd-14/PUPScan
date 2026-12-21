@@ -260,6 +260,26 @@ def ensure_cor_columns():
             connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
 
 
+def ensure_cor_status_columns():
+    """Add the certificate review columns to an existing profile table."""
+    if not inspect(db.engine).has_table("user_profile"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("user_profile")}
+    additions = {
+        "cor_status": "VARCHAR(20)",
+        "cor_decided_by": "INTEGER",
+        "cor_decided_at": "TIMESTAMP",
+        "cor_decision_note": "VARCHAR(255)",
+    }
+    missing = {name: kind for name, kind in additions.items() if name not in columns}
+    if not missing:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("user_profile")
+    with db.engine.begin() as connection:
+        for name, kind in missing.items():
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
+
+
 def ensure_totp_columns():
     """Add the two-factor columns to an existing user table."""
     if not inspect(db.engine).has_table("user"):
@@ -1132,8 +1152,13 @@ def create_app():
                 utc_isoformat(profile.cor_uploaded_at)
                 if cor_uploaded and profile.cor_uploaded_at else None
             ),
+            cor_status=(profile.cor_status or "awaiting")
+            if cor_uploaded else None,
+            cor_decision_note=(profile.cor_decision_note if cor_uploaded else None),
             verification_label=(
-                "Verified (COR uploaded)" if cor_uploaded else "Not verified"
+                {"approved": "Verified", "flagged": "Flagged", "awaiting": "Awaiting review"}
+                .get(profile.cor_status or "awaiting", "Awaiting review")
+                if cor_uploaded else "No certificate yet"
             ) if current_user.role == "Student" else None,
         )
 
@@ -1265,6 +1290,12 @@ def create_app():
         profile.cor_data = document_data
         profile.cor_mime = document_mime
         profile.cor_uploaded_at = utcnow()
+        # A new document starts the review again: an approval belongs to the
+        # file that was approved, not to the student for ever.
+        profile.cor_status = "awaiting"
+        profile.cor_decided_by = None
+        profile.cor_decided_at = None
+        profile.cor_decision_note = None
         record_audit(
             current_user.id,
             "certificate_of_registration_uploaded",
@@ -1620,6 +1651,27 @@ def create_app():
                              u.role == "Student"
                              and profiles.get(u.id)
                              and profiles[u.id].cor_data
+                         ),
+                         "cor_status": (
+                             profiles[u.id].cor_status or "awaiting"
+                             if u.role == "Student" and profiles.get(u.id)
+                             and profiles[u.id].cor_data else None
+                         ),
+                         "cor_decided_at": (
+                             utc_isoformat(profiles[u.id].cor_decided_at)
+                             if u.role == "Student" and profiles.get(u.id)
+                             and profiles[u.id].cor_decided_at else None
+                         ),
+                         "cor_decision_note": (
+                             profiles[u.id].cor_decision_note
+                             if u.role == "Student" and profiles.get(u.id) else None
+                         ),
+                         "cor_campus_mismatch": bool(
+                             u.role == "Student" and profiles.get(u.id)
+                             and profiles[u.id].cor_campus
+                             and profiles[u.id].cor_program_campus
+                             and profiles[u.id].cor_campus.strip().lower()
+                             != profiles[u.id].cor_program_campus.strip().lower()
                          )} for u in users])
 
     @app.get("/api/users/<int:user_id>/cor")
@@ -1653,6 +1705,37 @@ def create_app():
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "private, no-store"
         return response
+
+    @app.put("/api/users/<int:user_id>/cor-status")
+    @roles_required("Administrator")
+    def set_cor_status(user_id):
+        """The Administrator's decision about a student's certificate."""
+        student = db.session.get(User, user_id)
+        if not student or student.role != "Student":
+            return jsonify(error="Student not found"), 404
+        profile = db.session.get(UserProfile, user_id)
+        if not profile or not profile.cor_data:
+            return jsonify(error="That student has no certificate on file"), 409
+        d = request.get_json(silent=True) or {}
+        status = str(d.get("status", "")).strip()
+        if status not in ("approved", "flagged"):
+            return jsonify(error="Choose approved or flagged"), 400
+        note = str(d.get("note", "")).strip()[:255]
+        if status == "flagged" and not note:
+            return jsonify(error="Say why it is flagged, so the student knows what to fix"), 400
+        profile.cor_status = status
+        profile.cor_decided_by = current_user.id
+        profile.cor_decided_at = utcnow()
+        profile.cor_decision_note = note or None
+        # The audit records the decision, never the document or its contents.
+        record_audit(
+            current_user.id,
+            f"cor_{status}",
+            f"Certificate of registration {status}",
+            subject_user_id=student.id,
+        )
+        db.session.commit()
+        return jsonify(ok=True, status=status, decided_at=utc_isoformat(profile.cor_decided_at))
 
     @app.post("/api/users")
     @roles_required("Administrator")
@@ -3047,6 +3130,7 @@ def create_app():
         ensure_class_banner_color_column()
         ensure_totp_columns()
         ensure_cor_columns()
+        ensure_cor_status_columns()
         ensure_user_name_columns()
         backfill_user_names()
         drop_dead_tables()
