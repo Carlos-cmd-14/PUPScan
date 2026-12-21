@@ -309,6 +309,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .theme-toggle[data-state="on"] .theme-toggle-knob{transform:translateX(18px);background:#F6F1F2}
 .theme-toggle-label{min-width:34px;text-align:left}
 @media(max-width:680px){.theme-toggle{margin-right:8px;height:34px;padding:0 8px}.theme-toggle-label{display:none}}
+/* The sound switch sits beside the theme switch in the sidebar, and on the
+   phone it is a row in the More sheet, because that is the menu a student
+   actually opens. One state, drawn in both places. */
+.sidebar-theme .sound-toggle{margin-top:2px}
+.more-sound{display:flex;align-items:center;justify-content:space-between;gap:var(--space-10);margin:10px 0 4px;padding:8px 0 0;border-top:1px solid var(--row-line)}
+.more-sound-label{padding-left:4px;font-weight:700;color:var(--ink)}
+/* On a phone the theme switch drops its word to save room; the sound row keeps
+   it, because "On" beside a bare switch is the only thing that says what it is. */
+@media(max-width:680px){.more-sound .theme-toggle-label{display:inline;min-width:28px}}
+.more-sound .theme-toggle{width:100%;height:44px;justify-content:space-between;margin:0;padding:0 10px;border:0;border-radius:var(--radius-8);background:transparent}
+.more-sound .theme-toggle-label{min-width:0;text-align:right}
 
 /* ===== Instructor: a laptop in a room, glassy ==================== */
 .app-shell .main-content{max-width:1320px;padding:var(--space-32)}
