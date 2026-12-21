@@ -3924,18 +3924,25 @@ async function renderFeedback(main) {
   // rather than seeing a page built for someone else.
   if(currentUser.role==="Administrator") return navigate("Dashboard");
   if(currentUser.role!=="Student") return renderFeedbackOverview(main);
-  const classes=await api("/api/feedback/classes",{method:"GET"});
-  if(!classes.length) {
-    main.innerHTML='<section class="panel feedback-panel"><h2>Class feedback</h2><p class="muted">You can submit feedback after an attendance record has been recorded for one of your classes.</p></section>';
+  const sessions=await api("/api/feedback/sessions",{method:"GET"});
+  if(!sessions.length) {
+    main.innerHTML='<section class="panel feedback-panel"><h2>Class feedback</h2><p class="muted">You can give feedback after an attendance record has been recorded for one of your sessions.</p></section>';
     return;
   }
-  main.innerHTML=`<section class="panel feedback-panel"><h2>Submit class feedback</h2><form id="feedbackForm"><label>Class<select name="class_id" required><option value="">Select class</option>${classes.map(c=>`<option value="${c.id}">${esc(c.code)} · ${esc(c.name)} · ${esc(c.section)}</option>`).join("")}</select></label><label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label><label>Comment <span class="field-optional">Optional</span><textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label><button class="primary" type="submit">Submit feedback</button></form></section>`;
+  main.innerHTML=`<section class="panel feedback-panel"><h2>Submit class feedback</h2>
+    <p class="feedback-anon" role="note">This feedback is anonymous. Your instructor will read it but will not see who wrote it, and neither will the Administrator. Say what would actually help: be specific, and keep it about the class rather than the person.</p>
+    <form id="feedbackForm">
+      <label>Session<select name="session_id" required><option value="">Select a session</option>${sessions.map(item=>`<option value="${item.id}">${esc(item.code)} · ${esc(item.name)} · ${esc(item.section)}${item.date?` · ${esc(item.date)}`:""}</option>`).join("")}</select></label>
+      <label>Rating<select name="rating" required><option value="5">5 - Excellent</option><option value="4">4 - Good</option><option value="3">3 - Average</option><option value="2">2 - Poor</option><option value="1">1 - Very poor</option></select></label>
+      <label>Comment <span class="field-optional">Optional</span><textarea name="comment" rows="5" placeholder="Share your feedback"></textarea></label>
+      <button class="primary" type="submit">Submit feedback</button>
+    </form></section>`;
   const form=document.querySelector("#feedbackForm");
   form.onsubmit=async event=>{
     event.preventDefault();
     const feedbackForm=event.currentTarget;
     const d=Object.fromEntries(new FormData(feedbackForm));
-    d.class_id=Number(d.class_id);
+    d.session_id=Number(d.session_id);
     d.rating=Number(d.rating);
     try {
       await api("/api/feedback",{method:"POST",body:JSON.stringify(d)});
@@ -3977,18 +3984,22 @@ async function renderFeedbackOverview(main, page=1, classId="") {
     ? ["Class","Section","Instructor","Responses","Average rating"]
     : ["Class","Section","Responses","Average rating"];
   const classRows=data.classes.map(item=>{
-    const cells=[`${esc(item.code)} · ${esc(item.name)}`,esc(item.section)];
-    if(isAdmin) cells.push(esc(item.instructor||"Unassigned"));
-    cells.push(String(item.responses),esc(feedbackAverage(item.average)));
-    return `<tr>${cells.map(cell=>`<td>${cell}</td>`).join("")}</tr>`;
+    // Every cell carries its own label, so the phone layout reads as labelled
+    // rows instead of four bare values.
+    const cells=[[`${esc(item.code)} · ${esc(item.name)}`,"Class"],[esc(item.section),"Section"]];
+    if(isAdmin) cells.push([esc(item.instructor||"Unassigned"),"Instructor"]);
+    cells.push([String(item.responses),"Responses"],[esc(feedbackAverage(item.average)),"Average rating"]);
+    return `<tr>${cells.map(([cell,label])=>`<td data-label="${label}">${cell}</td>`).join("")}</tr>`;
   }).join("");
-  const submissionHeaders=["Student","Class","Rating","Comment","Submitted"];
+  // No author column, because a response has no author: that is the promise
+  // made to the student on the form.
+  const submissionHeaders=["Class","Session","Rating","Comment","Submitted"];
   const submissionRows=data.items.map(item=>`<tr>
-    <td data-label="Student">${esc(item.student)}<small class="table-subtext">${esc(item.student_no||"")}</small></td>
     <td data-label="Class">${esc(item.class)} · ${esc(item.section)}</td>
+    <td data-label="Session">${item.session?esc(item.session):'<span class="muted">—</span>'}${item.session_date?`<small class="table-subtext">${esc(item.session_date)}</small>`:""}</td>
     <td data-label="Rating">${feedbackRatingChip(item.rating)}</td>
     <td data-label="Comment">${item.comment?esc(item.comment):'<span class="muted">No comment</span>'}</td>
-    <td data-label="Time">${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
+    <td data-label="Time">${esc(item.time_precision === "date" ? new Date(item.time).toLocaleDateString() : new Date(item.time).toLocaleString())}</td></tr>`).join("");
   const submissions=submissionRows
     ? `<div class="table-wrap"><table><thead><tr>${submissionHeaders.map(head=>`<th>${esc(head)}</th>`).join("")}</tr></thead><tbody>${submissionRows}</tbody></table></div>`
     : emptyTableMarkup(submissionHeaders,
