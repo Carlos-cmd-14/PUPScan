@@ -79,7 +79,12 @@ async function uploadForm(path, form) {
     body: new FormData(form),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || "Upload failed");
+  if (!response.ok) {
+    const error = new Error(data.error || "Upload failed");
+    error.status = response.status;
+    error.data = data;
+    throw error;
+  }
   return data;
 }
 
@@ -1597,10 +1602,20 @@ async function renderProfile(main) {
       </section>
       <section class="panel"><h2>Certificate of registration</h2>
         <p class="muted">Upload your certificate as a PDF (5 MB maximum). The school generates these, so the app can read the details out of it and fill the form in for you to check. A new upload replaces the previous certificate.</p>
+        <p class="muted">Only a certificate for the term in session is accepted. The app reads the term, the year level and the student number from the file and checks them against your account before anything is saved.</p>
+        ${profile.cor_override_at ? `<div class="inline-alert" role="note">
+          <span class="inline-alert-icon" aria-hidden="true">${iconSvg("sessions", 17)}</span>
+          <p class="inline-alert-copy"><strong>An Administrator has allowed an earlier certificate.</strong> ${esc(profile.cor_override_reason || "")} Your next upload may be for a term that is not the current one.</p>
+        </div>` : ""}
+        ${profile.cor_refusal ? `<div class="inline-alert" role="note">
+          <span class="inline-alert-icon" aria-hidden="true">${iconSvg("sessions", 17)}</span>
+          <p class="inline-alert-copy"><strong>Your last upload was not accepted.</strong> ${esc(profile.cor_refusal)}${profile.cor_refused_at ? ` (${esc(new Date(profile.cor_refused_at).toLocaleString())})` : ""}</p>
+        </div>` : ""}
         <form id="corUploadForm" class="upload-form">
           <label>Choose certificate<input name="file" type="file" accept=".pdf,application/pdf" required></label>
           <button class="primary" type="submit">${profile.cor_uploaded ? "Replace certificate" : "Upload certificate"}</button>
         </form>
+        <div id="corRefusal" aria-live="polite"></div>
         <p class="muted" id="corUploadNote" hidden></p>
       </section>`
     : "";
@@ -1676,6 +1691,8 @@ async function renderProfile(main) {
   const corForm = document.querySelector("#corUploadForm");
   if (corForm) corForm.onsubmit = async event => {
     event.preventDefault();
+    const refusal = document.querySelector("#corRefusal");
+    if (refusal) refusal.innerHTML = "";
     try {
       const result = await uploadForm("/api/profile/cor", event.currentTarget);
       if (result && result.parsed) showCorConfirmation(result);
@@ -1689,9 +1706,33 @@ async function renderProfile(main) {
       toast("Certificate uploaded. An administrator will review it.", "success");
       await renderProfile(main);
     } catch (error) {
-      toast(error.message);
+      const problems = error.data && error.data.problems;
+      if (problems && problems.length) {
+        // Refused at upload, so there is nothing waiting in a queue. Say which
+        // check failed and what each side says, in the student's own words.
+        const box = document.querySelector("#corRefusal");
+        if (box) box.innerHTML = corRefusalMarkup(problems);
+        toast("Certificate not accepted");
+      } else {
+        toast(error.message);
+      }
     }
   };
+}
+
+// What a refused certificate says against what the account says, one line per
+// check that failed. Nothing here is a guess: every value came from the file or
+// from the account.
+function corRefusalMarkup(problems) {
+  return `<div class="cor-refusal" role="alert">
+    <p class="cor-refusal-title">That certificate was not accepted</p>
+    <p class="muted">Nothing was added to your profile and nothing was sent for review. Upload the certificate for the term you are enrolled in now.</p>
+    <ul>${problems.map(problem => `<li>
+      <strong>${esc(problem.message)}</strong>
+      <span>Your certificate says ${esc(problem.certificate || "nothing")}; this account expects ${esc(problem.expected || "something else")}.</span>
+    </li>`).join("")}</ul>
+    <p class="muted">If you think this is wrong, ask an Administrator to look at your account.</p>
+  </div>`;
 }
 
 async function renderActivityLog(main, pageNumber=1) {
@@ -1929,6 +1970,44 @@ function showRenameAccount(account, onSaved) {
   };
 }
 
+// "2627" reads as A.Y. 2026-2027, the way a student writes it.
+function academicYearLabel(value) {
+  const text = String(value || "");
+  if (!/^\d{4}$/.test(text)) return text;
+  const start = 2000 + Number(text.slice(0, 2));
+  return `A.Y. ${start}-${start + 1}`;
+}
+
+// A certificate for a term the calendar does not call current can be right for a
+// late enrollee or a transferee. The Administrator allows one, and says why: the
+// reason is what turns an exception into a record.
+function showCorOverride(account, onSaved) {
+  const dialog = document.createElement("dialog");
+  dialog.id = "corOverrideDialog";
+  dialog.innerHTML = `<form id="corOverrideForm">
+    <h2>Allow an earlier certificate</h2>
+    <p class="muted">${esc(account.name)} will be able to upload one certificate for a term that is not the current one. The year level and the student number are still checked. The reason is kept in the activity log.</p>
+    <label>Why is this certificate being allowed?<textarea name="reason" rows="3" maxlength="255" required placeholder="For example: transferee, certificate issued for the previous term"></textarea></label>
+    <div class="form-actions"><button type="button" class="secondary" id="cancelCorOverride">Cancel</button><button class="primary" type="submit">Allow one certificate</button></div>
+  </form>`;
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  const close = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector("#cancelCorOverride").onclick = close;
+  dialog.querySelector("#corOverrideForm").onsubmit = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const button = event.currentTarget.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      await api(`/api/users/${account.id}/cor-override`, { method: "PUT", body: JSON.stringify(values) });
+      toast("Override given", "success");
+      close();
+      onSaved();
+    } catch (error) { button.disabled = false; toast(error.message); }
+  };
+}
+
 // Administration: every account on the system in one list, every class in
 // another, and the one form that can create an Administrator. This page is for
 // Administrators only - it is absent from every other role's navigation, and
@@ -1982,8 +2061,14 @@ async function renderAdmin(main) {
           if (!account.cor_uploaded) cor = "Not uploaded";
           else {
             cor = COR_WORD[account.cor_status] || "Awaiting review";
+            // Which term the certificate is for, so a reviewer can see it passed
+            // the check rather than having to trust that it did.
+            if (account.cor_term) cor += ` · ${account.cor_term}${account.cor_academic_year ? ", " + academicYearLabel(account.cor_academic_year) : ""}`;
             if (account.cor_campus_mismatch) cor += " · campus differs";
+            if (account.cor_term_unchecked_at) cor += " · term not checked";
           }
+          if (account.cor_refusal) cor += " · last upload refused";
+          if (account.cor_override_at) cor += " · override given";
         }
         return [account.name, account.username, account.role, cor, account.active ? "Active" : "Inactive", ""];
       }));
@@ -2013,6 +2098,21 @@ async function renderAdmin(main) {
           flag.textContent = "Flag COR";
           actionsExtra.push(flag);
         }
+      }
+      if (account.role === "Student") {
+        const override = document.createElement("button");
+        override.type = "button";
+        override.className = "text-button";
+        if (account.cor_override_at) {
+          override.dataset.corOverrideClear = String(account.id);
+          override.textContent = "Clear override";
+          override.title = account.cor_override_reason || "";
+        } else {
+          override.dataset.corOverride = String(account.id);
+          override.textContent = "Override";
+          override.setAttribute("aria-label", `Allow a certificate outside the current term for ${account.name}`);
+        }
+        actionsExtra.push(override);
       }
       const rename = document.createElement("button");
       rename.type = "button";
@@ -2131,6 +2231,25 @@ async function renderAdmin(main) {
       } catch (error) { flagButton.disabled = false; toast(error.message); }
       return;
     }
+    const overrideButton = event.target.closest("[data-cor-override]");
+    if (overrideButton) {
+      const account = accounts.find(a => String(a.id) === overrideButton.dataset.corOverride);
+      if (account) showCorOverride(account, () => renderAdmin(main));
+      return;
+    }
+    const clearOverride = event.target.closest("[data-cor-override-clear]");
+    if (clearOverride) {
+      const account = accounts.find(a => String(a.id) === clearOverride.dataset.corOverrideClear);
+      const label = account ? account.name : "this student";
+      if (!confirm(`Withdraw the certificate override for ${label}? Their next certificate will be checked against the current term again.`)) return;
+      clearOverride.disabled = true;
+      try {
+        await api(`/api/users/${clearOverride.dataset.corOverrideClear}/cor-override`, { method: "DELETE" });
+        toast("Override withdrawn", "success");
+        renderAdmin(main);
+      } catch (error) { clearOverride.disabled = false; toast(error.message); }
+      return;
+    }
     const renameButton = event.target.closest("[data-rename-account]");
     if (renameButton) {
       const account = accounts.find(a => String(a.id) === renameButton.dataset.renameAccount);
@@ -2211,7 +2330,12 @@ async function renderUsers(main, role) {
     <div class="toolbar"><input id="userSearch" type="search" class="field" placeholder="Search name, username, student ID, or class" data-hint-wide="Search name, username, student ID, or class" data-hint-narrow="Search name, username, or ID" aria-label="Search ${role === "Student" ? "students" : "instructors"}"></div>
     <div id="userTable"></div><div id="userPager" class="list-pager"></div></section>
     <dialog id="userDialog"><form id="userForm" method="dialog"><h2>Add ${role.toLowerCase()}</h2>
-      <label>Name<input name="name" maxlength="120" required></label><label>Username<input name="username" minlength="3" maxlength="80" required></label>
+      ${role === "Student" ? `<div class="form-grid name-fields">
+        <label>First name<input name="first_name" maxlength="80" required></label>
+        <label>Middle name<input name="middle_name" maxlength="80" placeholder="Optional"></label>
+        <label>Last name<input name="last_name" maxlength="80" required></label>
+      </div>` : `<label>Name<input name="name" maxlength="120" required></label>`}
+      <label>Username<input name="username" minlength="3" maxlength="80" required></label>
       <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>${role==="Student"?'<label>Student ID<input name="student_id" maxlength="30" required></label>':""}
       <label>Temporary password<input name="password" type="password" minlength="8" required></label>
       <input type="hidden" name="role" value="${role}"><div class="form-actions"><button type="button" id="cancelUser" class="secondary">Cancel</button><button class="primary" type="submit">Create account</button></div></form></dialog>`;
