@@ -1495,9 +1495,9 @@ async function renderActivityLog(main, pageNumber=1) {
     :currentUser.role==="Instructor"
       ?"Your actions and activity in classes assigned to you."
       :"Your actions and events directly involving your account or attendance.";
-  const rows=data.items.map(item=>`<tr><td>${esc(item.actor)}<small class="table-subtext">${esc(item.actor_role)}</small></td>
-    <td>${esc(item.action.replaceAll("_"," "))}</td><td>${esc(item.details||"No details")}</td>
-    <td>${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
+  const rows=data.items.map(item=>`<tr><td data-label="Actor">${esc(item.actor)}<small class="table-subtext">${esc(item.actor_role)}</small></td>
+    <td data-label="Activity">${esc(item.action.replaceAll("_"," "))}</td><td data-label="Details">${esc(item.details||"No details")}</td>
+    <td data-label="Time">${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
   main.innerHTML=`<section class="panel"><div class="panel-head"><h2>Activity log</h2><span class="chip">${data.total} events</span></div>
     <p class="muted">${scopeDescription} Events are shown newest first.</p>
     ${rows?`<div class="table-wrap"><table><thead><tr><th>Actor</th><th>Activity</th><th>Details</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="muted">No activity is available for your role yet.</p>`}
@@ -1512,7 +1512,7 @@ function stat(label, value) {
 function table(headers, rows) {
   if (!rows.length) return `<p class="muted">No records available.</p>`;
   return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td>${i===2 && ["Present","Late","Absent"].includes(v) ? statusChip(v) : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+    <tbody>${rows.map(row=>`<tr>${row.map((v,i)=>`<td data-label="${esc(headers[i] || "")}">${i===2 && ["Present","Late","Absent"].includes(v) ? statusChip(v) : esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 }
 const USER_PAGE_SIZE = 20;
 
@@ -1656,7 +1656,7 @@ function liveRecordsMarkup(records, selectedIds = new Set(), options = {}, page 
       const locationLabel = location ? resultLabels[location.result] || location.result : "Not available";
       // Only add the second line when it says something the first did not.
       const locationCell = `<span class="cell-strong">${esc(locationLabel)}</span>${distance !== locationLabel ? `<span class="cell-sub">${esc(distance)}</span>` : ""}`;
-      return `<tr data-record-row="${r.id}">${selectable ? `<td>${selection}</td>` : ""}<td>${esc(r.student)}</td><td>${attendanceStatusChip(r.status)}</td><td>${locationCell}</td><td class="cell-nowrap">${esc(pulse)}</td><td class="cell-nowrap">${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td>${actions}</td></tr>`;
+      return `<tr data-record-row="${r.id}">${selectable ? `<td>${selection}</td>` : ""}<td data-label="Student">${esc(r.student)}</td><td data-label="Status">${attendanceStatusChip(r.status)}</td><td data-label="Location">${locationCell}</td><td class="cell-nowrap" data-label="Pulse">${esc(pulse)}</td><td class="cell-nowrap" data-label="Recorded">${esc(new Date(r.recorded_at).toLocaleTimeString())}</td><td data-label="Decision">${actions}</td></tr>`;
     }).join("")}</tbody></table></div>
     ${pagerMarkup("records", ordered, slice.current)}`;
 }
@@ -3334,11 +3334,11 @@ async function renderFeedbackOverview(main, page=1, classId="") {
   }).join("");
   const submissionHeaders=["Student","Class","Rating","Comment","Submitted"];
   const submissionRows=data.items.map(item=>`<tr>
-    <td>${esc(item.student)}<small class="table-subtext">${esc(item.student_no||"")}</small></td>
-    <td>${esc(item.class)} · ${esc(item.section)}</td>
-    <td>${feedbackRatingChip(item.rating)}</td>
-    <td>${item.comment?esc(item.comment):'<span class="muted">No comment</span>'}</td>
-    <td>${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
+    <td data-label="Student">${esc(item.student)}<small class="table-subtext">${esc(item.student_no||"")}</small></td>
+    <td data-label="Class">${esc(item.class)} · ${esc(item.section)}</td>
+    <td data-label="Rating">${feedbackRatingChip(item.rating)}</td>
+    <td data-label="Comment">${item.comment?esc(item.comment):'<span class="muted">No comment</span>'}</td>
+    <td data-label="Time">${esc(new Date(item.time).toLocaleString())}</td></tr>`).join("");
   const submissions=submissionRows
     ? `<div class="table-wrap"><table><thead><tr>${submissionHeaders.map(head=>`<th>${esc(head)}</th>`).join("")}</tr></thead><tbody>${submissionRows}</tbody></table></div>`
     : emptyTableMarkup(submissionHeaders,

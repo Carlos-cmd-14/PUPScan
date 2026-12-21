@@ -918,12 +918,22 @@ th{background:var(--warm-tint)}
   .stats-grid>*{min-width:0;max-width:none}
   .subject-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-12);overflow:visible}
   .subject-grid>*{min-width:0;max-width:none}
-  /* A table with six columns is wider than a phone. Fixed layout plus
-     wrapping lets every column share the width it has instead of
-     pushing the table past the edge of the panel. */
+  /* A six-column table cannot be read on a phone at any font size, and
+     squeezing it into the panel turns every header and name into
+     fragments. Below 680px each row becomes its own block instead: the
+     header row is hidden, every cell shows its own label from
+     data-label beside the value, and the actions sit at the bottom of
+     the card. Nothing scrolls sideways and nothing breaks mid-word. */
   .table-wrap{overflow-x:visible}
-  .table-wrap table{table-layout:fixed;width:100%}
-  .table-wrap th,.table-wrap td{overflow-wrap:anywhere;word-break:break-word}
+  .table-wrap table,.table-wrap tbody,.table-wrap tr,.table-wrap td{display:block;width:auto}
+  .table-wrap thead{display:none}
+  .table-wrap tbody tr{margin:0 0 var(--space-10);padding:var(--space-12) var(--space-14);border:1px solid var(--line);border-radius:var(--radius-12);background:rgba(127,127,140,.045)}
+  .table-wrap td{position:relative;display:block;padding:5px 0 5px calc(38% + var(--space-12));border:0;overflow-wrap:break-word}
+  .table-wrap td::before{content:attr(data-label);position:absolute;left:0;top:5px;width:38%;color:var(--muted);font-size:var(--font-xs);font-weight:700;line-height:1.6;letter-spacing:.02em}
+  .table-wrap td:empty{display:none}
+  .table-wrap td>*{min-width:0}
+  .table-wrap .row-actions{justify-content:flex-start;flex-wrap:wrap}
+  [data-theme="dark"] .table-wrap tbody tr{background:rgba(255,255,255,.035)}
 }
 
 /* ===== Skeleton screens ==================================================
