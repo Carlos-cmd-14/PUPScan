@@ -7,7 +7,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-.vercel/
 instance/*.db
 instance/*.sqlite
 instance/*.sqlite3
