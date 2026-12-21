@@ -400,6 +400,114 @@ function renderCheckIn(token) {
   loadStatus();
 }
 
+// Two-factor, second step. Nothing here runs until the password has been
+// accepted, and no session exists until the code or a recovery code is proved.
+function twoFactorPage(headline, blurb, bodyMarkup) {
+  app.innerHTML = `<main class="login-page">
+    <section class="login-card">
+      <div class="login-brand"><img src="/image.png" alt="PUPScan"><div><strong>PUPScan</strong><span>PUP - Quezon City Campus</span></div></div>
+      <h1>${esc(headline)}</h1><p>${blurb}</p>
+      ${bodyMarkup}
+    </section>
+  </main>`;
+}
+
+function finishTwoFactorSignIn(data, message) {
+  currentUser = data.user;
+  page = "Dashboard";
+  if (data.policy_accepted) enterApp(message);
+  else renderPolicyAgreement();
+}
+
+function renderTotpChallenge(ticket, name) {
+  twoFactorPage("One more step",
+    `Enter the six-digit code from the authenticator app for ${esc(name || "this account")}.`,
+    `<form id="totpForm">
+      <label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+      <button class="primary" type="submit">Verify and sign in</button>
+    </form>
+    <p class="signup-prompt"><button id="useRecovery" class="text-button" type="button">Use a recovery code instead</button></p>
+    <p class="signup-prompt"><button id="startOver" class="text-button" type="button">Start over</button></p>`);
+  const form = document.querySelector("#totpForm");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const code = new FormData(form).get("code");
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      const data = await api("/api/login/totp", { method: "POST", body: JSON.stringify({ ticket, code }) });
+      finishTwoFactorSignIn(data, "Signed in successfully");
+    } catch (error) { button.disabled = false; toast(error.message); }
+  };
+  document.querySelector("#startOver").onclick = renderLogin;
+  document.querySelector("#useRecovery").onclick = () => {
+    twoFactorPage("Recovery code",
+      "Enter one of the recovery codes you saved when you set up two-factor. Each code works once.",
+      `<form id="recoveryForm">
+        <label>Recovery code<input name="code" autocomplete="one-time-code" maxlength="20" required></label>
+        <button class="primary" type="submit">Sign in with this code</button>
+      </form>
+      <p class="signup-prompt"><button id="backToCode" class="text-button" type="button">Back to the authenticator code</button></p>`);
+    const recovery = document.querySelector("#recoveryForm");
+    recovery.onsubmit = async event => {
+      event.preventDefault();
+      const code = new FormData(recovery).get("code");
+      const button = recovery.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        const data = await api("/api/login/recovery", { method: "POST", body: JSON.stringify({ ticket, code }) });
+        finishTwoFactorSignIn(data, "Signed in with a recovery code");
+      } catch (error) { button.disabled = false; toast(error.message); }
+    };
+    document.querySelector("#backToCode").onclick = () => renderTotpChallenge(ticket, name);
+  };
+}
+
+async function renderTotpEnrolment(ticket, name) {
+  twoFactorPage("Set up two-factor",
+    "Administrator accounts need an authenticator app. Scanning the code takes about a minute.",
+    `<p class="muted">Loading your setup code…</p>`);
+  let setup;
+  try {
+    setup = await api("/api/login/totp/setup", { method: "POST", body: JSON.stringify({ ticket }) });
+  } catch (error) {
+    toast(error.message);
+    renderLogin();
+    return;
+  }
+  twoFactorPage("Set up two-factor",
+    "Scan this with Google Authenticator, Microsoft Authenticator, 1Password, or any other authenticator app. Then enter the six-digit code it shows.",
+    `<img class="totp-qr" src="${esc(setup.qr)}" alt="QR code for the authenticator app" width="220" height="220">
+      <p class="muted">Cannot scan? Type this key into the app instead:</p>
+      <p class="totp-secret">${esc(setup.secret)}</p>
+      <form id="enrolForm">
+        <label>Six-digit code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>
+        <button class="primary" type="submit">Turn on two-factor</button>
+      </form>
+      <p class="signup-prompt"><button id="enrolCancel" class="text-button" type="button">Start over</button></p>`);
+  document.querySelector("#enrolCancel").onclick = renderLogin;
+  const form = document.querySelector("#enrolForm");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const code = new FormData(form).get("code");
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      const data = await api("/api/login/totp/confirm", { method: "POST", body: JSON.stringify({ ticket, code }) });
+      renderRecoveryCodes(data.recovery_codes, () => finishTwoFactorSignIn(data, "Two-factor is on"));
+    } catch (error) { button.disabled = false; toast(error.message); }
+  };
+}
+
+// The codes are shown exactly once, because only their hashes are kept.
+function renderRecoveryCodes(codes, next) {
+  twoFactorPage("Save your recovery codes",
+    "Each code signs you in once if you lose your phone. This is the only time they are shown, so put them somewhere safe now.",
+    `<ol class="recovery-codes">${(codes || []).map(code => `<li>${esc(code)}</li>`).join("")}</ol>
+      <button class="primary" id="codesSaved" type="button">I have saved these codes</button>`);
+  document.querySelector("#codesSaved").onclick = next;
+}
+
 function renderLogin() {
   if (location.search === "?signup=1") {
     try { history.replaceState(null, "", "/"); } catch (error) { /* ignore */ }
@@ -426,6 +534,10 @@ function renderLogin() {
     const d = new FormData(event.currentTarget);
     try {
       const data = await api("/api/login", { method: "POST", body: JSON.stringify({ username: d.get("username"), password: d.get("password") }) });
+      // An Administrator is not signed in yet: the password is only the first
+      // step. The account either proves a code or enrols an authenticator.
+      if (data.two_factor === "enrol") { renderTotpEnrolment(data.ticket, data.name); return; }
+      if (data.two_factor === "verify") { renderTotpChallenge(data.ticket, data.name); return; }
       currentUser = data.user;
       page = "Dashboard";
       if (data.policy_accepted) {
@@ -1397,6 +1509,61 @@ function dashboardHero(title, description, actions, badge = "", titleHtml = "") 
   </section>`;
 }
 
+// What the app read out of the certificate, shown to the student to check and
+// correct. Nothing here is saved until they submit it, and every field is theirs
+// to change. The name is shown exactly as the certificate prints it.
+function showCorConfirmation(result) {
+  const fields = result.fields || {};
+  const subjects = result.subjects || [];
+  const twoCampuses = fields.campus && fields.program_campus
+    && fields.campus.toLowerCase() !== fields.program_campus.toLowerCase();
+  const row = (label, key, hint) => `<label>${esc(label)}<input name="${key}" value="${esc(fields[key] || "")}"${hint ? ` placeholder="${esc(hint)}"` : ""}></label>`;
+  const dialog = document.createElement("dialog");
+  dialog.id = "corConfirmDialog";
+  dialog.innerHTML = `<form id="corConfirmForm">
+    <h2>Check what your certificate says</h2>
+    <p class="muted">We read these from the PDF you uploaded. Change anything that is wrong before saving. Your certificate stays on file either way.</p>
+    <div class="form-grid">
+      ${row("Name, as printed on the certificate", "name")}
+      ${row("Student number", "student_number")}
+      ${row("Program", "program")}
+      ${row("Program code", "program_code")}
+      ${row("Campus on the certificate", "campus")}
+      ${row("Campus of the program", "program_campus")}
+      ${row("Year level", "year_level")}
+      ${row("Section", "section")}
+      ${row("Address", "address")}
+      ${row("Contact number", "contact_number")}
+    </div>
+    ${twoCampuses ? `<p class="muted">Your certificate names two campuses: ${esc(fields.campus)} for your enrolment and ${esc(fields.program_campus)} for the program. Both are kept, and an administrator sees the difference.</p>` : ""}
+    ${subjects.length ? `<h3>Subjects on the certificate</h3>
+      <div class="table-wrap"><table><thead><tr><th>Code</th><th>Subject</th><th>Section</th><th>Units</th></tr></thead>
+      <tbody>${subjects.map(subject => `<tr><td data-label="Code">${esc(subject.code || "")}</td><td data-label="Subject">${esc(subject.title || "")}</td><td data-label="Section">${esc(subject.section || "")}</td><td data-label="Units">${esc(subject.units || "")}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <div class="form-actions"><button type="button" class="secondary" id="corConfirmSkip">Not now</button><button class="primary" type="submit">Save these details</button></div>
+  </form>`;
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  dialog.querySelector("#corConfirmSkip").onclick = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector("#corConfirmForm").onsubmit = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    values.subjects = subjects;
+    const button = event.currentTarget.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      const saved = await api("/api/profile/cor/confirm", { method: "POST", body: JSON.stringify(values) });
+      dialog.close();
+      dialog.remove();
+      toast("Certificate details saved", "success");
+      if (saved.notes && saved.notes.length) toast(saved.notes.join(" "));
+      renderProfile(document.querySelector("#mainContent"));
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message);
+    }
+  };
+}
+
 async function renderProfile(main) {
   const profile = await api("/api/profile", { method: "GET" });
   const photoPreview = profile.profile_picture_url
@@ -1404,19 +1571,20 @@ async function renderProfile(main) {
     : `<span>${esc(initials(profile.name))}</span>`;
   const verification = profile.role === "Student"
     ? `<section class="profile-verification">
-        <div><span class="hero-eyebrow">Student status</span><h2>${profile.cor_uploaded ? "Verified · COR uploaded" : "Not verified yet"}</h2>
+        <div><span class="hero-eyebrow">Student status</span><h2>${profile.cor_uploaded ? "Certificate on file" : "No certificate yet"}</h2>
         <p>${profile.cor_uploaded
-          ? "A certificate is on file. This prototype status is based on upload only; an administrator has not reviewed it."
-          : "Upload your certificate of registration to receive the prototype's upload-based verified indicator."}</p>
+          ? "Your certificate is uploaded. An administrator has not reviewed it yet, so it is not the same as being verified."
+          : "Upload your certificate of registration as a PDF and the app will read your details out of it for you to check."}</p>
         ${profile.cor_uploaded_at ? `<small>Uploaded ${esc(new Date(profile.cor_uploaded_at).toLocaleString())}</small>` : ""}</div>
-        <span class="chip ${profile.cor_uploaded ? "green" : "amber"}">${profile.cor_uploaded ? "Verified" : "Not verified"}</span>
+        <span class="chip ${profile.cor_uploaded ? "amber" : "amber"}">${profile.cor_uploaded ? "Awaiting review" : "Not uploaded"}</span>
       </section>
       <section class="panel"><h2>Certificate of registration</h2>
-        <p class="muted">Upload a PDF, JPEG, or PNG file (5 MB maximum). A new upload replaces the previous certificate.</p>
+        <p class="muted">Upload your certificate as a PDF (5 MB maximum). The school generates these, so the app can read the details out of it and fill the form in for you to check. A new upload replaces the previous certificate.</p>
         <form id="corUploadForm" class="upload-form">
-          <label>Choose certificate<input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" required></label>
+          <label>Choose certificate<input name="file" type="file" accept=".pdf,application/pdf" required></label>
           <button class="primary" type="submit">${profile.cor_uploaded ? "Replace certificate" : "Upload certificate"}</button>
         </form>
+        <p class="muted" id="corUploadNote" hidden></p>
       </section>`
     : "";
   main.innerHTML = `<section class="dashboard-hero profile-hero">
@@ -1507,7 +1675,15 @@ async function renderProfile(main) {
   if (corForm) corForm.onsubmit = async event => {
     event.preventDefault();
     try {
-      await uploadForm("/api/profile/cor", event.currentTarget);
+      const result = await uploadForm("/api/profile/cor", event.currentTarget);
+      if (result && result.parsed) showCorConfirmation(result);
+      else {
+        const note = document.querySelector("#corUploadNote");
+        if (note) {
+          note.hidden = false;
+          note.textContent = "Certificate uploaded. We could not read the details from this file, so please check your profile by hand.";
+        }
+      }
       toast("Certificate uploaded; prototype status is verified", "success");
       await renderProfile(main);
     } catch (error) {
