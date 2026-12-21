@@ -24,12 +24,160 @@ from models import (
     split_full_name, apply_name_split,
     compose_name, display_name, has_name_parts, set_name_parts,
     AttendanceLocationCheck, AttendanceCorrection, Feedback,
-    Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification
+    Notification, AuditLog, AuditLogScope, UserProfile, PulseChallenge, PulseVerification,
+    AcademicTerm,
 )
 from auth import auth_bp, has_legal_consent, is_valid_email, roles_required
 from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
 
 YEAR_LEVELS = ("1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year", "Other")
+
+# The university's own calendar, from its published University Calendar. Seeded
+# as rows in AcademicTerm rather than read from here at runtime: this is only
+# what a fresh database starts with, and an Administrator can correct a term
+# without anyone touching the code. A.Y. "2627" is 2026-2027.
+PUP_ACADEMIC_TERMS = (
+    # academic_year, label, teaching_start, teaching_end, accept_from, accept_until
+    ("2627", "First Semester", date(2026, 8, 17), date(2026, 12, 22), date(2026, 7, 1), date(2027, 1, 31)),
+    ("2627", "Second Semester", date(2027, 1, 20), date(2027, 5, 30), date(2027, 1, 4), date(2027, 6, 30)),
+    ("2627", "Summer Term", date(2027, 6, 7), date(2027, 7, 18), date(2027, 6, 1), date(2027, 7, 31)),
+)
+
+TERM_LABELS = ("First Semester", "Second Semester", "Summer Term")
+
+
+def seed_academic_terms():
+    """Give a fresh database the calendar it needs, once.
+
+    Existing rows are never touched: a corrected date must survive a restart.
+    """
+    if AcademicTerm.query.first():
+        return
+    for academic_year, label, starts, ends, accept_from, accept_until in PUP_ACADEMIC_TERMS:
+        db.session.add(AcademicTerm(
+            academic_year=academic_year, label=label,
+            teaching_start=starts, teaching_end=ends,
+            accept_from=accept_from, accept_until=accept_until,
+        ))
+    db.session.commit()
+
+
+def academic_year_start(academic_year):
+    """'2627' -> 2026. The university prints an academic year as its two-digit
+    start and end years run together."""
+    text = str(academic_year or "").strip()
+    if len(text) == 4 and text.isdigit():
+        return 2000 + int(text[:2])
+    return None
+
+
+def academic_year_label(academic_year):
+    """'2627' -> 'A.Y. 2026-2027', the way a student reads it."""
+    start = academic_year_start(academic_year)
+    if start is None:
+        return str(academic_year or "")
+    return f"A.Y. {start}-{start + 1}"
+
+
+def terms_accepting(today):
+    """The terms whose certificate is the current one today.
+
+    More than one can be open at once, during enrolment and the vacation either
+    side of it, and that is deliberate: a student registering in January may
+    hand in either the semester that just ended or the one starting.
+    """
+    return (AcademicTerm.query
+            .filter(AcademicTerm.accept_from <= today, AcademicTerm.accept_until >= today)
+            .order_by(AcademicTerm.accept_from)
+            .all())
+
+
+def term_matches(term, printed_term):
+    return (term.label or "").strip().casefold() == (printed_term or "").strip().casefold()
+
+
+YEAR_LEVEL_WORDS = {
+    "first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+    "fourth": 4, "4th": 4, "fifth": 5, "5th": 5,
+}
+
+
+def year_level_number(label):
+    """'Third Year' and '3rd Year' both mean 3. None when it cannot be read."""
+    words = str(label or "").strip().lower().replace("-", " ").split()
+    for word in words:
+        if word in YEAR_LEVEL_WORDS:
+            return YEAR_LEVEL_WORDS[word]
+    return None
+
+
+def expected_year_level(profile, current_terms):
+    """What year the student should be in now, from what the account last said.
+
+    A stored year level is true for the academic year it was recorded in, so it
+    is advanced by however many academic years have passed. That is what stops a
+    correct certificate being refused every year simply because nobody edits the
+    account: the register advances with the calendar, not by hand.
+    """
+    stored = year_level_number(profile.cor_year_level if profile else None)
+    if stored is None or not current_terms:
+        return None, None
+    stored_start = academic_year_start(profile.cor_year_level_ay)
+    current_start = academic_year_start(current_terms[0].academic_year)
+    if stored_start is None or current_start is None:
+        return None, None
+    advanced = stored + max(0, current_start - stored_start)
+    advanced = min(advanced, 5)
+    return advanced, current_terms[0].academic_year
+
+
+def certificate_problems(fields, user, profile, today):
+    """Every way the certificate does not match the account, in plain words.
+
+    Only what the certificate actually prints is checked. A field the document
+    does not carry, or one the account does not hold, is skipped rather than
+    guessed at.
+    """
+    fields = fields or {}
+    problems = []
+    open_terms = terms_accepting(today)
+
+    printed_ay = str(fields.get("academic_year") or "").strip()
+    printed_term = str(fields.get("term") or "").strip()
+    if open_terms and printed_term:
+        if not any(term.academic_year == printed_ay and term_matches(term, printed_term)
+                   for term in open_terms):
+            problems.append({
+                "field": "term",
+                "message": "This certificate is for a different term.",
+                "certificate": f"{printed_term}, {academic_year_label(printed_ay)}",
+                "expected": " or ".join(
+                    f"{term.label}, {academic_year_label(term.academic_year)}" for term in open_terms
+                ),
+            })
+
+    printed_year = str(fields.get("year_level") or "").strip()
+    expected, expected_ay = expected_year_level(profile, open_terms)
+    if printed_year and expected is not None:
+        if year_level_number(printed_year) != expected:
+            problems.append({
+                "field": "year_level",
+                "message": "This certificate is for a different year level.",
+                "certificate": printed_year,
+                "expected": f"{YEAR_LEVELS[expected - 1]} ({academic_year_label(expected_ay)})",
+            })
+
+    printed_number = str(fields.get("student_number") or "").strip()
+    account_number = str(user.student_id or "").strip()
+    if printed_number and account_number and printed_number != account_number:
+        problems.append({
+            "field": "student_number",
+            "message": "This certificate carries a different student number.",
+            "certificate": printed_number,
+            "expected": account_number,
+        })
+
+    return problems
 # Banner colours a class can carry. A fixed set, not a free colour picker: each
 # one is paired with a text tone on the client, so a class banner can never come
 # out unreadable. The order is the order of the swatch row.
@@ -305,6 +453,31 @@ def ensure_cor_status_columns():
         "cor_decided_by": "INTEGER",
         "cor_decided_at": "TIMESTAMP",
         "cor_decision_note": "VARCHAR(255)",
+    }
+    missing = {name: kind for name, kind in additions.items() if name not in columns}
+    if not missing:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("user_profile")
+    with db.engine.begin() as connection:
+        for name, kind in missing.items():
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
+
+
+def ensure_cor_term_columns():
+    """Add the term-check columns to an existing profile table."""
+    if not inspect(db.engine).has_table("user_profile"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("user_profile")}
+    additions = {
+        "cor_academic_year": "VARCHAR(8)",
+        "cor_term": "VARCHAR(30)",
+        "cor_year_level_ay": "VARCHAR(8)",
+        "cor_term_unchecked_at": "TIMESTAMP",
+        "cor_refusal": "VARCHAR(255)",
+        "cor_refused_at": "TIMESTAMP",
+        "cor_override_by": "INTEGER",
+        "cor_override_at": "TIMESTAMP",
+        "cor_override_reason": "VARCHAR(255)",
     }
     missing = {name: kind for name, kind in additions.items() if name not in columns}
     if not missing:
@@ -1195,6 +1368,18 @@ def create_app():
             cor_status=(profile.cor_status or "awaiting")
             if cor_uploaded else None,
             cor_decision_note=(profile.cor_decision_note if cor_uploaded else None),
+            cor_term=(profile.cor_term if profile and cor_uploaded else None),
+            cor_academic_year=(profile.cor_academic_year if profile and cor_uploaded else None),
+            cor_refusal=(profile.cor_refusal if profile else None),
+            cor_refused_at=(
+                utc_isoformat(profile.cor_refused_at)
+                if profile and profile.cor_refused_at else None
+            ),
+            cor_override_at=(
+                utc_isoformat(profile.cor_override_at)
+                if profile and profile.cor_override_at else None
+            ),
+            cor_override_reason=(profile.cor_override_reason if profile else None),
             verification_label=(
                 {"approved": "Verified", "flagged": "Flagged", "awaiting": "Awaiting review"}
                 .get(profile.cor_status or "awaiting", "Awaiting review")
@@ -1298,20 +1483,79 @@ def create_app():
         # form whose text can be read back without OCR.
         if not raw_data.startswith(b"%PDF-"):
             return jsonify(error="Upload the certificate as a PDF"), 400
-        document_data, document_mime = raw_data, "application/pdf"
+        # Read the document before storing any of it. A certificate is only
+        # proof of enrolment for the term it prints, so a certificate for another
+        # term, another year level, or another student number is refused here
+        # rather than queued for review: a wrong document sitting in the queue is
+        # a wrong document waiting to be approved by mistake.
+        fields, subjects = cor_parser.read_pdf(raw_data)
         profile = db.session.get(UserProfile, current_user.id)
-        if not profile:
+        today = utcnow().date()
+        term_checked = bool(terms_accepting(today))
+        problems = certificate_problems(fields, current_user, profile, today)
+        override_used = False
+        if problems and profile is not None and profile.cor_override_at:
+            # An Administrator has allowed this student one certificate outside
+            # the current term. That is the only check the override waives; the
+            # year level and the student number are still checked.
+            remaining = [p for p in problems if p["field"] != "term"]
+            override_used = len(remaining) != len(problems)
+            problems = remaining
+        if problems:
+            if profile is None:
+                profile = UserProfile(user_id=current_user.id)
+                db.session.add(profile)
+            # What was refused, and why, so the student and the Administrator can
+            # both see it. The file itself is not kept.
+            profile.cor_refusal = " ".join(p["message"] for p in problems)[:255]
+            profile.cor_refused_at = utcnow()
+            record_audit(
+                current_user.id,
+                "certificate_of_registration_refused",
+                "Certificate refused: " + ", ".join(p["field"] for p in problems),
+                subject_user_id=current_user.id,
+            )
+            db.session.commit()
+            return jsonify(error=problems[0]["message"], problems=problems), 422
+
+        document_data, document_mime = raw_data, "application/pdf"
+        if profile is None:
             profile = UserProfile(user_id=current_user.id)
             db.session.add(profile)
         profile.cor_data = document_data
         profile.cor_mime = document_mime
         profile.cor_uploaded_at = utcnow()
+        profile.cor_academic_year = (fields or {}).get("academic_year")
+        profile.cor_term = (fields or {}).get("term")
+        profile.cor_refusal = None
+        profile.cor_refused_at = None
+        # A calendar with no term covering today must not block anyone, but it
+        # must not pass for a check either. The account is marked so the
+        # Administrator can see the term was not verified, and the log says so.
+        profile.cor_term_unchecked_at = None if term_checked else utcnow()
+        if not term_checked:
+            record_audit(
+                current_user.id,
+                "certificate_term_check_skipped",
+                "No academic term covers today, so the certificate's term was not checked",
+                subject_user_id=current_user.id,
+            )
         # A new document starts the review again: an approval belongs to the
         # file that was approved, not to the student for ever.
         profile.cor_status = "awaiting"
         profile.cor_decided_by = None
         profile.cor_decided_at = None
         profile.cor_decision_note = None
+        if override_used:
+            record_audit(
+                current_user.id,
+                "certificate_override_used",
+                f"Certificate outside the current term accepted under an override granted by {profile.cor_override_by or 'an Administrator'}",
+                subject_user_id=current_user.id,
+            )
+            profile.cor_override_at = None
+            profile.cor_override_by = None
+            profile.cor_override_reason = None
         record_audit(
             current_user.id,
             "certificate_of_registration_uploaded",
@@ -1319,11 +1563,10 @@ def create_app():
             subject_user_id=current_user.id,
         )
         db.session.commit()
-        # Read the document, but write none of it: the student sees what was read
-        # and confirms it before anything reaches their profile. A certificate
-        # that cannot be read is still a certificate, so parsing never fails the
-        # upload. The text itself stays in memory and is never logged.
-        fields, subjects = cor_parser.read_pdf(document_data)
+        # The student sees what was read and confirms it before anything reaches
+        # their profile. A certificate that cannot be read is still a certificate,
+        # so parsing never fails the upload. The text itself stays in memory and
+        # is never logged.
         return jsonify(
             ok=True,
             verified=True,
@@ -1390,6 +1633,12 @@ def create_app():
         field("campus", "cor_campus", 80)
         field("program_campus", "cor_program_campus", 80)
         field("year_level", "cor_year_level", 30)
+        # The year level the student confirms is true for the certificate's
+        # academic year, which is what lets it advance with the calendar later.
+        profile.cor_year_level_ay = profile.cor_academic_year or (
+            terms_accepting(utcnow().date())[0].academic_year
+            if terms_accepting(utcnow().date()) else None
+        )
         field("section", "cor_section", 30)
         field("address", "cor_address", 200)
         field("contact_number", "cor_contact", 40)
@@ -1698,6 +1947,32 @@ def create_app():
                              profiles[u.id].cor_decision_note
                              if u.role == "Student" and profiles.get(u.id) else None
                          ),
+                         "cor_term": (
+                             profiles[u.id].cor_term
+                             if u.role == "Student" and profiles.get(u.id) else None
+                         ),
+                         "cor_academic_year": (
+                             profiles[u.id].cor_academic_year
+                             if u.role == "Student" and profiles.get(u.id) else None
+                         ),
+                         "cor_refusal": (
+                             profiles[u.id].cor_refusal
+                             if u.role == "Student" and profiles.get(u.id) else None
+                         ),
+                         "cor_override_at": (
+                             utc_isoformat(profiles[u.id].cor_override_at)
+                             if u.role == "Student" and profiles.get(u.id)
+                             and profiles[u.id].cor_override_at else None
+                         ),
+                         "cor_override_reason": (
+                             profiles[u.id].cor_override_reason
+                             if u.role == "Student" and profiles.get(u.id) else None
+                         ),
+                         "cor_term_unchecked_at": (
+                             utc_isoformat(profiles[u.id].cor_term_unchecked_at)
+                             if u.role == "Student" and profiles.get(u.id)
+                             and profiles[u.id].cor_term_unchecked_at else None
+                         ),
                          "cor_campus_mismatch": bool(
                              u.role == "Student" and profiles.get(u.id)
                              and profiles[u.id].cor_campus
@@ -1769,6 +2044,55 @@ def create_app():
         db.session.commit()
         return jsonify(ok=True, status=status, decided_at=utc_isoformat(profile.cor_decided_at))
 
+    @app.put("/api/users/<int:user_id>/cor-override")
+    @roles_required("Administrator")
+    def grant_cor_override(user_id):
+        """Allow one certificate outside the current term.
+
+        A late enrollee or a transferee can legitimately hold a certificate for a
+        term the calendar does not call current. The Administrator says why, and
+        that reason is what makes it an exception rather than a hole in the check.
+        """
+        u = db.session.get(User, user_id)
+        if not u or u.role != "Student":
+            return jsonify(error="Student not found"), 404
+        d = request.get_json(silent=True) or {}
+        reason = " ".join(str(d.get("reason", "")).split())
+        if not reason:
+            return jsonify(error="Say why this certificate is being allowed"), 400
+        if len(reason) > 255:
+            return jsonify(error="Keep the reason to 255 characters or fewer"), 400
+        profile = db.session.get(UserProfile, u.id)
+        if not profile:
+            profile = UserProfile(user_id=u.id)
+            db.session.add(profile)
+        profile.cor_override_by = current_user.id
+        profile.cor_override_at = utcnow()
+        profile.cor_override_reason = reason
+        # The reason is the Administrator's own words, never anything read out of
+        # a certificate.
+        record_audit(current_user.id, "certificate_override_granted", reason,
+                     subject_user_id=u.id)
+        db.session.commit()
+        return jsonify(ok=True, reason=reason)
+
+    @app.delete("/api/users/<int:user_id>/cor-override")
+    @roles_required("Administrator")
+    def clear_cor_override(user_id):
+        u = db.session.get(User, user_id)
+        if not u or u.role != "Student":
+            return jsonify(error="Student not found"), 404
+        profile = db.session.get(UserProfile, u.id)
+        if not profile or not profile.cor_override_at:
+            return jsonify(error="That student has no override to clear"), 409
+        profile.cor_override_by = None
+        profile.cor_override_at = None
+        profile.cor_override_reason = None
+        record_audit(current_user.id, "certificate_override_cleared",
+                     "Override withdrawn", subject_user_id=u.id)
+        db.session.commit()
+        return jsonify(ok=True)
+
     @app.post("/api/users")
     @roles_required("Administrator")
     def create_user():
@@ -1789,6 +2113,14 @@ def create_app():
         # A student's name is entered as its parts, and only the middle name is
         # optional. An Administrator account has no name fields at all: the
         # username identifies it. An Instructor keeps the single name field.
+        if role == "Student" and not (first_name and last_name) and name:
+            # An older form still sends one string. Split it rather than refuse
+            # a request that carries the name it has.
+            surname, given, _ = split_full_name(name)
+            words = given.split(" ")
+            first_name = first_name or (words[0] if words else "")
+            middle_name = middle_name or (" ".join(words[1:]) if len(words) > 1 else "")
+            last_name = last_name or surname
         if role == "Student":
             if not first_name or not last_name:
                 return jsonify(error="Enter the student's first and last name"), 400
@@ -3198,6 +3530,8 @@ def create_app():
         ensure_totp_columns()
         ensure_cor_columns()
         ensure_cor_status_columns()
+        ensure_cor_term_columns()
+        seed_academic_terms()
         ensure_user_name_columns()
         backfill_user_names()
         split_student_names_into_parts()
