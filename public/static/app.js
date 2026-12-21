@@ -595,6 +595,7 @@ const NAV_ICONS = {
   log: '<circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l3 2"/>',
   monitoring: '<path d="M3 12h3.8l2.4-6 3.9 12 2.4-6H21"/>',
   notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  admin: '<path d="M12 3l7 3v5.4c0 4.3-2.9 7.7-7 9.6-4.1-1.9-7-5.3-7-9.6V6z"/><path d="M9.1 12.2l2 2 3.7-3.9"/>',
   instructors: '<circle cx="12" cy="8" r="3.2"/><path d="M5.5 20c0-3.4 2.9-6 6.5-6s6.5 2.6 6.5 6"/>',
   more: '<circle cx="6" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18" cy="12" r="1.4"/>',
 };
@@ -604,7 +605,7 @@ const NAV_ICON_FOR = {
   "Classes": "classes", "My Classes": "classes", "Attendance Sessions": "sessions",
   "Live Attendance": "monitoring", "Monitoring": "monitoring", "Reports": "reports",
   "My Attendance": "attendance", "Scan Attendance": "scan", "Feedback": "feedback",
-  "Notifications": "notifications", "Activity Log": "log",
+  "Notifications": "notifications", "Activity Log": "log", "Admin": "admin",
 };
 
 function iconSvg(key, size) {
@@ -732,7 +733,7 @@ function bindTabbar() {
 }
 
 const navByRole = {
-  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Feedback", "Activity Log"],
+  Administrator: ["Dashboard", "Students", "Instructors", "Classes", "Monitoring", "Reports", "Feedback", "Activity Log", "Admin"],
   Instructor: ["Dashboard", "My Classes", "Attendance Sessions", "Live Attendance", "Reports", "Feedback", "Activity Log"],
   Student: ["Dashboard", "Scan Attendance", "My Attendance", "My Classes", "Feedback", "Notifications", "Activity Log"]
 };
@@ -761,6 +762,9 @@ function renderShell() {
     renderLogin();
     toast("Signed out successfully", "success");
   };
+  // /admin is a real address: a reload or a typed URL lands on the Admin page
+  // for an Administrator instead of dropping back to the dashboard.
+  if (/^\/admin\/?$/.test(location.pathname) && currentUser.role === "Administrator") page = "Admin";
   document.querySelector("#menuButton").onclick = event => {
     const button = event.currentTarget;
     const isOpen = document.querySelector(".sidebar").classList.toggle("open");
@@ -1207,6 +1211,9 @@ function skeletonForView(name, options) {
     body = skPanel("34%", `<div class="sk-form">${skBar("100%", 44)}${skBar("100%", 44)}${skBar("100%", 120)}${skBar("180px", 44)}</div>`);
   } else if (name === "Notifications") {
     body = skPanel("30%", skListRows(4, { avatar: false, action: false }));
+  } else if (name === "Admin") {
+    body = skPanel("32%", `<div class="toolbar">${skBar("min(360px,100%)", 42)}</div>${skTable(["Name", "Username", "Role", "Status", "Action"], 6)}`, "132px") +
+      skPanel("32%", skTable(["Class", "Section", "Instructor", "Students", "Action"], 5));
   } else if (name === "Edit Profile") {
     body = skHero(false) + skPanel("30%", skFormFields(3));
   }
@@ -1228,6 +1235,9 @@ narrowHintQuery.addEventListener("change", () => applySearchHints());
 
 function navigate(name, options) {
   const opts = options || {};
+  // Admin is an Administrator's page. Nobody else can reach it in the app, and
+  // the server refuses /admin to them before this ever runs.
+  if (name === "Admin" && (!currentUser || currentUser.role !== "Administrator")) name = "Dashboard";
   page = name;
   stopQrRotation();
   if (scanner) { scanner.clear().catch(() => {}); scanner = null; }
@@ -1257,6 +1267,7 @@ function navigate(name, options) {
   else if (name === "My Attendance") renderMyAttendance(main);
   else if (name === "Reports") renderReports(main, opts.reportPrefill);
   else if (name === "Activity Log") renderActivityLog(main);
+  else if (name === "Admin" && currentUser.role === "Administrator") renderAdmin(main);
   else if (name === "Feedback") renderFeedback(main);
   else if (name === "Notifications") renderNotifications(main);
   else main.innerHTML = `<section class="panel"><h2>${esc(name)}</h2><p class="muted">No recent activity.</p></section>`;
@@ -1701,6 +1712,166 @@ function sortUsersBySurname(rows) {
     || collator.compare(String(a.student_id || ""), String(b.student_id || ""))
     || collator.compare(String(a.username || ""), String(b.username || ""))
     || a.id - b.id);
+}
+
+// Administration: every account on the system in one list, every class in
+// another, and the one form that can create an Administrator. This page is for
+// Administrators only - it is absent from every other role's navigation, and
+// the server refuses /admin to anyone else before this code can run.
+async function renderAdmin(main) {
+  const [accounts, classes] = await Promise.all([
+    api("/api/users?role=all", { method: "GET" }),
+    api("/api/classes", { method: "GET" }),
+  ]);
+  const activeClasses = classes.filter(course => !course.archived);
+  main.innerHTML = `<section class="panel"><div class="panel-head"><h2>Accounts</h2><button id="addAccount" class="primary">Add account</button></div>
+    <p class="muted">Every account on PUPScan, Administrators included. Removing an account that still holds records deactivates it instead, so nothing it recorded is lost.</p>
+    <div class="toolbar"><input id="accountSearch" type="search" class="field" placeholder="Search name, username, or role" data-hint-wide="Search name, username, or role" data-hint-narrow="Search name or username" aria-label="Search accounts"></div>
+    <div id="accountTable"></div></section>
+    <section class="panel"><div class="panel-head"><h2>Classes</h2><span class="chip">${activeClasses.length} active</span></div>
+    <p class="muted">Removing a class that has sessions or attendance records archives it instead, so its records stay readable in reports.</p>
+    <div id="classTable"></div></section>
+    <dialog id="accountDialog"><form id="accountForm" method="dialog"><h2>Add account</h2>
+      <label>Role<select name="role" id="accountRole"><option value="Student">Student</option><option value="Instructor">Instructor</option><option value="Administrator">Administrator</option></select></label>
+      <label>Name<input name="name" maxlength="120" required></label>
+      <label>Username<input name="username" minlength="3" maxlength="80" required></label>
+      <label>Email<input name="email" type="email" autocomplete="email" placeholder="name@example.com" maxlength="120" required></label>
+      <label id="accountStudentIdRow">Student ID<input name="student_id" maxlength="30" required></label>
+      <label>Temporary password<input name="password" type="password" minlength="8" required></label>
+      <div class="form-actions"><button type="button" id="cancelAccount" class="secondary">Cancel</button><button class="primary" type="submit">Create account</button></div></form></dialog>`;
+
+  const accountTable = document.querySelector("#accountTable");
+  const classTable = document.querySelector("#classTable");
+  const accountSearch = document.querySelector("#accountSearch");
+
+  function drawAccounts() {
+    const q = (accountSearch.value || "").trim().toLowerCase();
+    const shown = accounts.filter(account => !q
+      || [account.name, account.username, account.role].join(" ").toLowerCase().includes(q));
+    if (!shown.length) {
+      accountTable.innerHTML = emptyTableMarkup(["Name", "Username", "Role", "Status", "Action"],
+        "Try a shorter name, a username, or a role.", "Clear search", "clearAccountSearch", 'No account matches that <em class="hl">search</em>');
+      const clear = accountTable.querySelector("#clearAccountSearch");
+      if (clear) clear.onclick = () => { accountSearch.value = ""; accountSearch.focus(); drawAccounts(); };
+      return;
+    }
+    accountTable.innerHTML = table(["Name", "Username", "Role", "Status", "Action"],
+      shown.map(account => [account.name, account.username, account.role, account.active ? "Active" : "Inactive", ""]));
+    accountTable.querySelectorAll("tbody tr").forEach((row, index) => {
+      const account = shown[index];
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "text-button";
+      toggle.dataset.toggle = String(account.id);
+      toggle.dataset.active = String(account.active);
+      toggle.textContent = account.active ? "Deactivate" : "Activate";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "quiet-action";
+      remove.dataset.removeAccount = String(account.id);
+      remove.textContent = "Remove";
+      remove.setAttribute("aria-label", `Remove ${account.name}`);
+      const actions = document.createElement("div");
+      actions.className = "row-actions";
+      actions.append(toggle, remove);
+      const cell = row.lastElementChild;
+      cell.replaceChildren(actions);
+      cell.classList.add("cell-action");
+    });
+  }
+
+  function drawClasses() {
+    if (!activeClasses.length) {
+      classTable.innerHTML = emptyTableMarkup(["Class", "Section", "Instructor", "Students", "Action"],
+        "Create a class from the Classes page and it will appear here.", "", "", "No classes yet");
+      return;
+    }
+    classTable.innerHTML = table(["Class", "Section", "Instructor", "Students", "Action"],
+      activeClasses.map(course => [course.name, course.section, course.instructor || "Unassigned", String(course.students), ""]));
+    classTable.querySelectorAll("tbody tr").forEach((row, index) => {
+      const course = activeClasses[index];
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "remove-class-action";
+      remove.dataset.adminRemoveClass = String(course.id);
+      remove.textContent = "Remove class";
+      const actions = document.createElement("div");
+      actions.className = "row-actions";
+      actions.append(remove);
+      const cell = row.lastElementChild;
+      cell.replaceChildren(actions);
+      cell.classList.add("cell-action");
+    });
+  }
+
+  drawAccounts();
+  drawClasses();
+  initCustomSelects();
+  accountSearch.oninput = drawAccounts;
+
+  const dialog = document.querySelector("#accountDialog");
+  const roleField = document.querySelector("#accountRole");
+  const studentIdRow = document.querySelector("#accountStudentIdRow");
+  const syncStudentId = () => {
+    const needsId = roleField.value === "Student";
+    studentIdRow.hidden = !needsId;
+    const input = studentIdRow.querySelector("input");
+    input.required = needsId;
+    if (!needsId) input.value = "";
+  };
+  roleField.onchange = syncStudentId;
+  syncStudentId();
+  document.querySelector("#addAccount").onclick = () => dialog.showModal();
+  document.querySelector("#cancelAccount").onclick = () => dialog.close();
+  document.querySelector("#accountForm").onsubmit = async event => {
+    event.preventDefault();
+    const d = Object.fromEntries(new FormData(event.currentTarget));
+    if (d.role !== "Student") delete d.student_id;
+    try {
+      await api("/api/users", { method: "POST", body: JSON.stringify(d) });
+      dialog.close();
+      toast(`${d.role} account created`, "success");
+      renderAdmin(main);
+    } catch (error) { toast(error.message); }
+  };
+
+  accountTable.addEventListener("click", async event => {
+    const removeButton = event.target.closest("[data-remove-account]");
+    if (removeButton) {
+      const account = accounts.find(a => String(a.id) === removeButton.dataset.removeAccount);
+      const label = account ? `${account.name} (${account.username})` : "this account";
+      if (!confirm(`Remove ${label}? An account with attendance records or enrolled classes is deactivated instead, so its records stay readable. An account with neither is deleted for good.`)) return;
+      removeButton.disabled = true;
+      try {
+        const result = await api(`/api/users/${removeButton.dataset.removeAccount}`, { method: "DELETE" });
+        toast(result.deleted ? "Account deleted" : "Account deactivated - it holds records", "success");
+        renderAdmin(main);
+      } catch (error) { removeButton.disabled = false; toast(error.message); }
+      return;
+    }
+    const toggle = event.target.closest("[data-toggle]");
+    if (!toggle) return;
+    const active = toggle.dataset.active !== "true";
+    try {
+      await api(`/api/users/${toggle.dataset.toggle}`, { method: "PUT", body: JSON.stringify({ active }) });
+      toast(active ? "Account activated" : "Account deactivated", "success");
+      renderAdmin(main);
+    } catch (error) { toast(error.message); }
+  });
+
+  classTable.addEventListener("click", async event => {
+    const button = event.target.closest("[data-admin-remove-class]");
+    if (!button) return;
+    const course = activeClasses.find(c => String(c.id) === button.dataset.adminRemoveClass);
+    const name = course ? course.name : "this class";
+    if (!confirm(`Remove ${name}? A class with sessions or attendance records is archived instead: it leaves the lists and cannot be joined or started, and its records stay readable in reports. A class with no records is deleted for good.`)) return;
+    button.disabled = true;
+    try {
+      const result = await api(`/api/classes/${button.dataset.adminRemoveClass}`, { method: "DELETE" });
+      toast(result.archived ? "Class archived - its records stay in reports" : "Class deleted", "success");
+      renderAdmin(main);
+    } catch (error) { button.disabled = false; toast(error.message); }
+  });
 }
 
 async function renderUsers(main, role) {
