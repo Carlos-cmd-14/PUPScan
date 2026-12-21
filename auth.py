@@ -1,9 +1,15 @@
 from functools import wraps
+import base64
+from datetime import datetime, timezone
+import io
 import re
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_login import login_user, logout_user, login_required, current_user
+import qrcode
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from extensions import SHELL_LIMIT, forwarded_client_address, limits_off, limiter
-from models import apply_name_split, db, User, AuditLog, LegalConsent
+from models import apply_name_split, db, User, AuditLog, LegalConsent, RecoveryCode
+import totp
 
 auth_bp = Blueprint("auth", __name__)
 LEGAL_POLICY_VERSION = "1.1"
@@ -19,6 +25,55 @@ def has_legal_consent(user):
         user_id=user.id,
         policy_version=LEGAL_POLICY_VERSION,
     ).first() is not None
+
+
+# Two-factor sign-in is two requests: the password is checked, then the code.
+# The gap between them carries a short-lived signed ticket instead of a session,
+# so a half-finished sign-in can never act as a signed-in user.
+TWO_FACTOR_TICKET_MAX_AGE = 600
+
+
+def _ticket_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="pupscan-2fa")
+
+
+def issue_two_factor_ticket(user_id, purpose):
+    return _ticket_serializer().dumps({"uid": user_id, "purpose": purpose})
+
+
+def read_two_factor_ticket(ticket, purpose):
+    try:
+        data = _ticket_serializer().loads(str(ticket or ""), max_age=TWO_FACTOR_TICKET_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+    if not isinstance(data, dict) or data.get("purpose") != purpose:
+        return None
+    user = db.session.get(User, data.get("uid"))
+    if not user or not user.active or user.role != "Administrator":
+        return None
+    return user
+
+
+def _two_factor_key():
+    return str(current_app.config["SECRET_KEY"]).encode()
+
+
+def _user_payload(user):
+    return {"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id}
+
+
+def complete_login(user, action, details):
+    login_user(user, remember=False)
+    db.session.add(AuditLog(actor_id=user.id, action=action, details=details))
+    db.session.commit()
+    return jsonify(user=_user_payload(user), policy_accepted=has_legal_consent(user))
+
+
+def _qr_data_uri(text):
+    image = qrcode.make(text)
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
 
 
 def is_valid_email(email):
@@ -63,13 +118,116 @@ def login():
         db.session.add(AuditLog(action="login_failed", details=f"Identifier: {identifier[:80]}"))
         db.session.commit()
         return jsonify(error="Invalid credentials"), 401
-    login_user(user, remember=False)
-    db.session.add(AuditLog(actor_id=user.id, action="login", details="Successful login"))
+    # An Administrator does not get a session on a password alone. The password
+    # is checked, then the second step is either the code or, the first time,
+    # enrolment. Nothing is signed in until that step succeeds.
+    if user.role == "Administrator" and current_app.config.get("TWO_FACTOR_ENABLED"):
+        purpose = "verify" if user.totp_confirmed_at else "enrol"
+        db.session.add(AuditLog(actor_id=user.id, action="login_two_factor_required", details=purpose))
+        db.session.commit()
+        return jsonify(
+            two_factor=purpose,
+            ticket=issue_two_factor_ticket(user.id, purpose),
+            name=user.name,
+        )
+    return complete_login(user, "login", "Successful login")
+
+
+@auth_bp.post("/api/login/totp/setup")
+@limiter.limit("10 per minute")
+def login_totp_setup():
+    """Start enrolment: hand back a fresh secret, its URI and a QR image."""
+    data = request.get_json(silent=True) or {}
+    user = read_two_factor_ticket(data.get("ticket"), "enrol")
+    if not user:
+        return jsonify(error="This sign-in has expired. Enter your password again."), 401
+    secret = totp.new_secret()
+    user.totp_secret = totp.encrypt_secret(secret, _two_factor_key())
+    user.totp_confirmed_at = None
+    user.totp_last_step = None
     db.session.commit()
-    return jsonify(
-        user={"id": user.id, "name": user.name, "role": user.role, "student_id": user.student_id},
-        policy_accepted=has_legal_consent(user),
-    )
+    uri = totp.provisioning_uri(secret, user.username or user.name)
+    return jsonify(secret=secret, uri=uri, qr=_qr_data_uri(uri))
+
+
+@auth_bp.post("/api/login/totp/confirm")
+@limiter.limit("10 per minute")
+def login_totp_confirm():
+    """Prove the authenticator works, then arm the account and sign in."""
+    data = request.get_json(silent=True) or {}
+    user = read_two_factor_ticket(data.get("ticket"), "enrol")
+    if not user or not user.totp_secret:
+        return jsonify(error="This sign-in has expired. Enter your password again."), 401
+    try:
+        secret = totp.decrypt_secret(user.totp_secret, _two_factor_key())
+    except ValueError:
+        return jsonify(error="Enrolment could not be completed. Start again."), 409
+    step = totp.verify_code(secret, data.get("code"))
+    if step is None:
+        db.session.add(AuditLog(actor_id=user.id, action="two_factor_enrol_failed",
+                                details="Code did not match during enrolment"))
+        db.session.commit()
+        return jsonify(error="That code is not valid. Wait for the next one and try again."), 401
+    user.totp_confirmed_at = datetime.now(timezone.utc)
+    user.totp_last_step = step
+    # Fresh recovery codes every time enrolment completes: the old set is dead.
+    RecoveryCode.query.filter_by(user_id=user.id).delete()
+    codes = totp.new_recovery_codes()
+    for code in codes:
+        db.session.add(RecoveryCode(user_id=user.id, code_hash=totp.hash_recovery_code(code)))
+    db.session.add(AuditLog(actor_id=user.id, action="two_factor_enrolled",
+                            details="Two-factor armed for this Administrator"))
+    db.session.commit()
+    response = complete_login(user, "login_two_factor_enrolled", "Signed in with a new authenticator")
+    payload = response.get_json()
+    payload["recovery_codes"] = codes
+    return jsonify(payload)
+
+
+@auth_bp.post("/api/login/totp")
+@limiter.limit("10 per minute")
+def login_totp():
+    data = request.get_json(silent=True) or {}
+    user = read_two_factor_ticket(data.get("ticket"), "verify")
+    if not user or not user.totp_confirmed_at or not user.totp_secret:
+        return jsonify(error="This sign-in has expired. Enter your password again."), 401
+    try:
+        secret = totp.decrypt_secret(user.totp_secret, _two_factor_key())
+    except ValueError:
+        return jsonify(error="Two-factor could not be checked. Use a recovery code."), 409
+    step = totp.verify_code(secret, data.get("code"), user.totp_last_step)
+    if step is None:
+        db.session.add(AuditLog(actor_id=user.id, action="two_factor_failed",
+                                details="Code did not match, or was reused"))
+        db.session.commit()
+        return jsonify(error="That code is not valid. Check your authenticator app and try again."), 401
+    # Recording the step is what makes a code single-use inside its window.
+    user.totp_last_step = step
+    db.session.commit()
+    return complete_login(user, "login_two_factor", "Signed in with a code")
+
+
+@auth_bp.post("/api/login/recovery")
+@limiter.limit("5 per hour")
+def login_recovery():
+    data = request.get_json(silent=True) or {}
+    user = read_two_factor_ticket(data.get("ticket"), "verify")
+    if not user:
+        return jsonify(error="This sign-in has expired. Enter your password again."), 401
+    code_hash = totp.hash_recovery_code(data.get("code"))
+    record = RecoveryCode.query.filter_by(
+        user_id=user.id, code_hash=code_hash, used_at=None
+    ).first()
+    if not record:
+        db.session.add(AuditLog(actor_id=user.id, action="recovery_code_failed",
+                                details="Recovery code did not match an unused code"))
+        db.session.commit()
+        return jsonify(error="That recovery code is not valid, or it has already been used."), 401
+    record.used_at = datetime.now(timezone.utc)
+    db.session.add(AuditLog(actor_id=user.id, action="recovery_code_used",
+                            details="Signed in with a one-time recovery code"))
+    db.session.commit()
+    return complete_login(user, "login_recovery_code", "Signed in with a recovery code")
 
 
 @auth_bp.post("/api/signup")

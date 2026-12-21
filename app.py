@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import os
 import secrets
 import hashlib
@@ -15,6 +16,7 @@ from sqlalchemy import func, inspect, or_, text
 from werkzeug.exceptions import RequestEntityTooLarge
 import qrcode
 import base64
+import cor_parser
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from models import (
@@ -228,6 +230,53 @@ def ensure_class_year_level_column():
         connection.execute(text(
             f"ALTER TABLE {table_name} ADD COLUMN year_level VARCHAR(20)"
         ))
+
+
+def ensure_cor_columns():
+    """Add the certificate-of-registration detail columns to an existing profile."""
+    if not inspect(db.engine).has_table("user_profile"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("user_profile")}
+    additions = {
+        "cor_name_printed": "VARCHAR(120)",
+        "cor_student_number": "VARCHAR(30)",
+        "cor_program": "VARCHAR(160)",
+        "cor_program_code": "VARCHAR(30)",
+        "cor_campus": "VARCHAR(80)",
+        "cor_program_campus": "VARCHAR(80)",
+        "cor_year_level": "VARCHAR(30)",
+        "cor_section": "VARCHAR(30)",
+        "cor_address": "VARCHAR(200)",
+        "cor_contact": "VARCHAR(40)",
+        "cor_subjects": "TEXT",
+        "cor_details_confirmed_at": "TIMESTAMP",
+    }
+    missing = {name: kind for name, kind in additions.items() if name not in columns}
+    if not missing:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("user_profile")
+    with db.engine.begin() as connection:
+        for name, kind in missing.items():
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
+
+
+def ensure_totp_columns():
+    """Add the two-factor columns to an existing user table."""
+    if not inspect(db.engine).has_table("user"):
+        return
+    columns = {column["name"] for column in inspect(db.engine).get_columns("user")}
+    additions = {
+        "totp_secret": "VARCHAR(255)",
+        "totp_confirmed_at": "TIMESTAMP",
+        "totp_last_step": "INTEGER",
+    }
+    missing = {name: kind for name, kind in additions.items() if name not in columns}
+    if not missing:
+        return
+    table_name = db.engine.dialect.identifier_preparer.quote("user")
+    with db.engine.begin() as connection:
+        for name, kind in missing.items():
+            connection.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {name} {kind}"))
 
 
 def ensure_enrollment_status_column():
@@ -868,6 +917,9 @@ def create_app():
         raise ValueError("Set DATABASE_URL to a persistent PostgreSQL database on Vercel")
     app.config.update(
         SECRET_KEY=secret_key or secrets.token_hex(32),
+        # Two-factor is built but switched off until it is turned on for the
+        # site, so a deploy cannot lock an Administrator out mid-term.
+        TWO_FACTOR_ENABLED=os.environ.get("PUPSCAN_TWO_FACTOR", "").strip() == "1",
         SQLALCHEMY_DATABASE_URI=database_url,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         SESSION_COOKIE_HTTPONLY=True,
@@ -1196,15 +1248,11 @@ def create_app():
         raw_data = uploaded.read(MAX_PROFILE_UPLOAD_SIZE + 1)
         if not raw_data or len(raw_data) > MAX_PROFILE_UPLOAD_SIZE:
             return jsonify(error="Certificates must be 5 MB or smaller"), 400
-        if raw_data.startswith(b"%PDF-"):
-            document_data, document_mime = raw_data, "application/pdf"
-        else:
-            try:
-                document_data, document_mime = normalize_uploaded_image(
-                    raw_data, {"JPEG", "PNG"}, "PRESERVE"
-                )
-            except ValueError as error:
-                return jsonify(error="Upload a valid PDF, JPEG, or PNG certificate"), 400
+        # PDF only: the school generates these itself, and a PDF is the only
+        # form whose text can be read back without OCR.
+        if not raw_data.startswith(b"%PDF-"):
+            return jsonify(error="Upload the certificate as a PDF"), 400
+        document_data, document_mime = raw_data, "application/pdf"
         profile = db.session.get(UserProfile, current_user.id)
         if not profile:
             profile = UserProfile(user_id=current_user.id)
@@ -1219,11 +1267,94 @@ def create_app():
             subject_user_id=current_user.id,
         )
         db.session.commit()
+        # Read the document, but write none of it: the student sees what was read
+        # and confirms it before anything reaches their profile. A certificate
+        # that cannot be read is still a certificate, so parsing never fails the
+        # upload. The text itself stays in memory and is never logged.
+        fields, subjects = cor_parser.read_pdf(document_data)
         return jsonify(
             ok=True,
             verified=True,
             verified_at=utc_isoformat(profile.cor_uploaded_at),
+            parsed=bool(fields),
+            fields=fields or {},
+            subjects=subjects,
         )
+
+    @app.post("/api/profile/cor/confirm")
+    @login_required
+    def confirm_certificate_details():
+        """Save what the student confirmed. Nothing here comes from the document
+        directly; it comes from the form the student submitted."""
+        if current_user.role != "Student":
+            return jsonify(error="Only students have a certificate of registration"), 403
+        profile = db.session.get(UserProfile, current_user.id)
+        if not profile or not profile.cor_data:
+            return jsonify(error="Upload a certificate first"), 409
+        d = request.get_json(silent=True) or {}
+        notes = []
+
+        name = str(d.get("name", "")).strip()
+        if name and name != current_user.name:
+            if len(name) > 120:
+                return jsonify(error="That name is too long"), 400
+            current_user.name = name
+            apply_name_split(current_user)
+
+        student_number = str(d.get("student_number", "")).strip()
+        if student_number and student_number != (current_user.student_id or ""):
+            if len(student_number) > 30:
+                return jsonify(error="That student number is too long"), 400
+            taken = User.query.filter(
+                User.student_id == student_number, User.id != current_user.id
+            ).first()
+            if taken:
+                notes.append("The student number on the certificate belongs to another account.")
+            else:
+                current_user.student_id = student_number
+
+        def field(key, column, limit):
+            value = str(d.get(key, "")).strip()
+            if len(value) > limit:
+                value = value[:limit]
+            setattr(profile, column, value or None)
+
+        field("program", "cor_program", 160)
+        field("program_code", "cor_program_code", 30)
+        field("campus", "cor_campus", 80)
+        field("program_campus", "cor_program_campus", 80)
+        field("year_level", "cor_year_level", 30)
+        field("section", "cor_section", 30)
+        field("address", "cor_address", 200)
+        field("contact_number", "cor_contact", 40)
+
+        subjects = d.get("subjects")
+        if isinstance(subjects, list):
+            cleaned = []
+            for subject in subjects[:40]:
+                if not isinstance(subject, dict):
+                    continue
+                cleaned.append({
+                    "code": str(subject.get("code", ""))[:40],
+                    "title": str(subject.get("title", ""))[:160],
+                    "section": str(subject.get("section", ""))[:40],
+                    "units": str(subject.get("units", ""))[:10],
+                    "credited_units": str(subject.get("credited_units", ""))[:10],
+                    "schedule": str(subject.get("schedule", ""))[:120],
+                })
+            profile.cor_subjects = json.dumps(cleaned)
+
+        profile.cor_details_confirmed_at = utcnow()
+        # The audit entry records that details were confirmed, never what they
+        # were: the certificate is full of personal data.
+        record_audit(
+            current_user.id,
+            "certificate_details_confirmed",
+            "Student confirmed the details read from their certificate",
+            subject_user_id=current_user.id,
+        )
+        db.session.commit()
+        return jsonify(ok=True, notes=notes)
 
     @app.get("/api/dashboard")
     @login_required
@@ -2903,6 +3034,8 @@ def create_app():
         ensure_session_pulse_column()
         ensure_class_archive_column()
         ensure_class_banner_color_column()
+        ensure_totp_columns()
+        ensure_cor_columns()
         ensure_user_name_columns()
         backfill_user_names()
         drop_dead_tables()

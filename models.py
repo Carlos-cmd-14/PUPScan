@@ -22,6 +22,12 @@ class User(UserMixin, db.Model):
     given_name = db.Column(db.String(80))
     name_split_uncertain = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    # Two-factor for Administrators only. The secret is stored encrypted (see
+    # totp.py) and stays unconfirmed until a code has been proved once.
+    totp_secret = db.Column(db.String(255))
+    totp_confirmed_at = db.Column(db.DateTime)
+    # The last time step a code was accepted in, so a code cannot be replayed.
+    totp_last_step = db.Column(db.Integer)
 
     instructor_classes = db.relationship(
         "Class",
@@ -65,6 +71,20 @@ class UserProfile(db.Model):
     cor_data = db.Column(LargeBinary)
     cor_mime = db.Column(db.String(30))
     cor_uploaded_at = db.Column(db.DateTime)
+    # What the certificate itself said, once the student has confirmed it. The
+    # extracted text is never stored, only these fields and the subject list.
+    cor_name_printed = db.Column(db.String(120))
+    cor_student_number = db.Column(db.String(30))
+    cor_program = db.Column(db.String(160))
+    cor_program_code = db.Column(db.String(30))
+    cor_campus = db.Column(db.String(80))
+    cor_program_campus = db.Column(db.String(80))
+    cor_year_level = db.Column(db.String(30))
+    cor_section = db.Column(db.String(30))
+    cor_address = db.Column(db.String(200))
+    cor_contact = db.Column(db.String(40))
+    cor_subjects = db.Column(db.Text)
+    cor_details_confirmed_at = db.Column(db.DateTime)
     user = db.relationship("User", back_populates="profile")
 
 
@@ -267,6 +287,19 @@ class Notification(db.Model):
     message = db.Column(db.String(255), nullable=False)
     read = db.Column(db.Boolean, default=False, nullable=False)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class RecoveryCode(db.Model):
+    """A one-time two-factor recovery code. Only its hash is stored."""
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code_hash = db.Column(db.String(64), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    used_at = db.Column(db.DateTime)
+    user = db.relationship("User")
 
 
 class AuditLog(db.Model):
