@@ -907,33 +907,23 @@ th{background:var(--warm-tint)}
 [data-theme="dark"] .session-summary{background:rgba(255,255,255,.04);border-color:var(--line)}
 
 /* ---------------------------------------------------------------
-   Card rails on a phone. Below 680px the stats rows and the subject
-   card grids become one horizontal row that snaps card by card, with
-   a sliver of the next card showing so it reads as swipeable. From
-   681px up they stay the grids they already are.
-   The rail is the scroll container, never the page: it takes the
-   parent's width and its cards scroll inside it.
+   Phone widths. The stats and subject cards used to become one
+   horizontal rail that scrolled card by card. A card sliced at the
+   right edge reads as a broken layout, not as a hint to swipe, so
+   they collapse into ordinary grids instead: two stats to a row,
+   one subject card to a row. Nothing on the page scrolls sideways.
    --------------------------------------------------------------- */
 @media(max-width:680px){
-  .stats-grid,.subject-grid{
-    display:flex;
-    flex-wrap:nowrap;
-    align-items:stretch;
-    gap:var(--space-10);
-    overflow-x:auto;
-    overflow-y:hidden;
-    scroll-snap-type:x mandatory;
-    scroll-padding-inline:0;
-    overscroll-behavior-x:contain;
-    -webkit-overflow-scrolling:touch;
-    scrollbar-width:none;
-    padding:2px 2px 12px;
-    margin-bottom:6px;
-  }
-  .stats-grid>*{flex:0 0 78%;max-width:78%;min-width:0;scroll-snap-align:start;scroll-snap-stop:always}
-  .subject-grid>*{flex:0 0 84%;max-width:84%;min-width:230px;scroll-snap-align:start;scroll-snap-stop:always}
-  .stats-grid::-webkit-scrollbar,.subject-grid::-webkit-scrollbar{display:none;height:0}
-  .stats-grid>.stat-card{height:auto}
+  .stats-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-10);overflow:visible}
+  .stats-grid>*{min-width:0;max-width:none}
+  .subject-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-12);overflow:visible}
+  .subject-grid>*{min-width:0;max-width:none}
+  /* A table with six columns is wider than a phone. Fixed layout plus
+     wrapping lets every column share the width it has instead of
+     pushing the table past the edge of the panel. */
+  .table-wrap{overflow-x:visible}
+  .table-wrap table{table-layout:fixed;width:100%}
+  .table-wrap th,.table-wrap td{overflow-wrap:anywhere;word-break:break-word}
 }
 
 /* ===== Skeleton screens ==================================================
